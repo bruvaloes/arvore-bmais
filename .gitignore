@@ -1,0 +1,17 @@
+# Material bruto fornecido pelo professor (arquivos grandes)
+original/*.dat
+original/*.yuv
+*.yuv
+*.yuv420p
+
+# Build
+build/
+*.o
+*.out
+recovery
+player
+
+# SO / editores
+.DS_Store
+.vscode/
+.idea/

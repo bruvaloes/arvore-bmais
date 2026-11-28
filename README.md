@@ -1,0 +1,79 @@
+# Recuperação de Vídeo Sem Compressão em Árvore B+
+
+Repositório: https://github.com/bruvaloes/arvore-bmais
+
+Trabalho de **Estrutura de Dados e Algoritmos II** — Segunda Avaliação (10,0 pontos).
+
+**Prazo de entrega:** 16/12/2026
+
+## Enunciado (resumo)
+
+O arquivo `arquivo.dat` contém uma árvore B+ armazenando um vídeo sem compressão
+no formato `yuv420p`, resolução **3840x2160**, **30 fps**. As chaves começam em
+`0` e incrementam de 1 em 1, sequencialmente, cada uma guardando uma parte do
+arquivo de vídeo. É fornecida uma implementação de árvore B+ em C para ler esse
+arquivo.
+
+### Critérios de pontuação
+
+| Entrega | Pontos |
+|---|---|
+| Programa que percorre as chaves (a partir de 0) e recria o arquivo `yuv420p` a partir da árvore B+ | 6,0 |
+| Player simples em SDL que lê os frames **diretamente** da árvore B+ (via busca por chave), sem recriar o arquivo primeiro | 8,0 |
+| Player com funcionalidades extras (retroceder, outra taxa de quadros, exibição inversa, filtros de imagem, uso de tabela de dispersão, etc.) | 10,0 |
+
+**Meta do grupo: 10,0 — player completo com funcionalidades extras.**
+
+## Equipe
+
+| Integrante | GitHub | Responsabilidade principal |
+|---|---|---|
+| Bruna Valoés | [@bruvaloes](https://github.com/bruvaloes) | Integração da árvore B+ existente + leitura sob demanda (Entrega 1 e base da 2) |
+| Rauana Carvalho | [@rauana-carvalho](https://github.com/rauana-carvalho) | Player SDL (abertura de janela, render de frames YUV420p) (Entrega 2) |
+| Gabriela | [@gabrielabrf](https://github.com/gabrielabrf) | Controles de reprodução (play/pause, avançar, retroceder, taxa de quadros, reprodução inversa) (Entrega 3) |
+| Pedro Queiroz | [@Pedroqueiroz2](https://github.com/Pedroqueiroz2) | Filtros de imagem e/ou cache com tabela de dispersão para acelerar a busca na árvore B+ (Entrega 3) |
+
+Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md).
+
+## Estrutura do repositório
+
+```
+.
+├── original/           # Material fornecido pelo professor (implementação da árvore B+, exemplo yuv420p)
+│   └── arquivo.dat      # NÃO versionado (ver .gitignore) — grande demais para o git
+├── src/
+│   ├── btree/           # Implementação da árvore B+ (adaptada do material original)
+│   ├── recovery/        # Entrega 1: reconstrói o arquivo .yuv a partir da árvore B+
+│   └── player/          # Entregas 2 e 3: player SDL
+├── docs/                # Relatório final, notas de design, prints
+├── CMakeLists.txt / Makefile
+└── README.md
+```
+
+> `arquivo.dat` e o vídeo de exemplo devem ser colocados em `original/` por quem
+> tiver os arquivos do professor, mas **não devem ser commitados** (arquivos de
+> vídeo sem compressão são enormes). Compartilhem via Drive/WeTransfer e cada um
+> baixa localmente.
+
+## Como compilar e rodar
+
+_(a ser preenchido conforme o projeto avança — SDL2 instalado via Homebrew no
+macOS: `brew install sdl2`)_
+
+```bash
+# build
+make
+
+# Entrega 1 — recria o arquivo .yuv a partir da árvore B+
+./recovery original/arquivo.dat saida.yuv
+
+# Entregas 2/3 — player lendo direto da árvore B+
+./player original/arquivo.dat
+```
+
+## Formato do vídeo
+
+- Formato de pixel: `yuv420p`
+- Resolução: 3840x2160 (4K UHD)
+- Taxa de quadros original: 30 fps
+- Tamanho de 1 frame: `3840*2160 + 2*(1920*1080) = 12.441.600` bytes (Y + U + V em 420p)
