@@ -57,19 +57,20 @@ Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md).
 
 ## Como compilar e rodar
 
-_(a ser preenchido conforme o projeto avança — SDL2 instalado via Homebrew no
-macOS: `brew install sdl2`)_
-
 ```bash
-# build
+# build (gera o binário ./recovery)
 make
 
 # Entrega 1 — recria o arquivo .yuv a partir da árvore B+
-./recovery original/arquivo.dat saida.yuv
-
-# Entregas 2/3 — player lendo direto da árvore B+
-./player original/arquivo.dat
+# arquivo_raiz é opcional: por padrão usa "raizABM.dat" na mesma pasta do arquivo de dados
+./recovery original/arquivo.dat saida.yuv [arquivo_raiz]
 ```
+
+Coloque `arquivo.dat` **e** o arquivo de raiz da árvore (ex.: `raizABM.dat`)
+dentro de `original/` — ambos são ignorados pelo git (ver `.gitignore`).
+
+_(Entregas 2/3 — player SDL — a ser preenchido conforme o projeto avança;
+SDL2 instalado via Homebrew no macOS: `brew install sdl2`)_
 
 ## Formato do vídeo
 
