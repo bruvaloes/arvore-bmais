@@ -8,8 +8,8 @@ original/*.yuv
 build/
 *.o
 *.out
-recovery
-player
+/recovery
+/player
 
 # SO / editores
 .DS_Store
