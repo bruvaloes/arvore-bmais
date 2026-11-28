@@ -10,6 +10,8 @@ build/
 *.out
 /recovery
 /player
+/tests/gerar_arvore_teste
+/tests/tmp/
 
 # SO / editores
 .DS_Store
