@@ -8,8 +8,10 @@ original/*.yuv
 build/
 *.o
 *.out
-recovery
-player
+/recovery
+/player
+/tests/gerar_arvore_teste
+/tests/tmp/
 
 # SO / editores
 .DS_Store
