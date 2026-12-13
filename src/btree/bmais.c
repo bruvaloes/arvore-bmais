@@ -40,11 +40,7 @@ static int64_t posicao(int numero)
 static int bmais_seek(FILE *fp, int64_t offset, int origin)
 {
 #ifdef _WIN32
-    if (origin == SEEK_SET) {
-        fpos_t pos = (fpos_t)offset;
-        return fsetpos(fp, &pos);
-    }
-    return fseek(fp, (long)offset, origin);
+    return _fseeki64(fp, offset, origin);
 #else
     return fseeko(fp, (off_t)offset, origin);
 #endif
@@ -53,8 +49,7 @@ static int bmais_seek(FILE *fp, int64_t offset, int origin)
 static int64_t bmais_tell(FILE *fp)
 {
 #ifdef _WIN32
-    fpos_t pos;
-    return fgetpos(fp, &pos) == 0 ? (int64_t)pos : -1;
+    return _ftelli64(fp);
 #else
     return (int64_t)ftello(fp);
 #endif
@@ -605,6 +600,39 @@ bool bmais_remover(BMais *a, int chave)
     return ok;
 }
 
+/* Localiza a folha e o indice do primeiro item com chave >= `chave`,
+ * percorrendo a arvore a partir da raiz. */
+static bool localizar_folha(BMais *a, int chave, tNo *no_out,
+                            int *pos_folha_out, int *idx_out)
+{
+    tNo noAtual;
+    int posAtual = a->raiz;
+    bool folha_encontrada = false;
+
+    while (ler_no(a, posAtual, &noAtual)) {
+        if (noAtual.eh_folha) {
+            folha_encontrada = true;
+            break;
+        }
+        int teto = 0;
+        while (teto < noAtual.n && chave >= noAtual.chaves[teto])
+            teto++;
+        posAtual = noAtual.filhos[teto];
+    }
+
+    if (!folha_encontrada)
+        return false;
+
+    int idx = 0;
+    while (idx < noAtual.n && noAtual.itens[idx].chave < chave)
+        idx++;
+
+    *no_out = noAtual;
+    *pos_folha_out = posAtual;
+    *idx_out = idx;
+    return true;
+}
+
 /* Busca a primeira chave na arvore B+ e percorre as folhas encadeadas
  * (no.proxima) para ler `qtd_blocos` chaves consecutivas em O(altura + folhas). */
 int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
@@ -616,28 +644,12 @@ int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
         return -1;
 
     tNo noAtual;
-    int posAtual = a->raiz;
-    bool folha_encontrada = false;
+    int pos_folha;
+    int idx;
 
-    while (ler_no(a, posAtual, &noAtual)) {
-        if (noAtual.eh_folha) {
-            folha_encontrada = true;
-            break;
-        }
-        int teto = 0;
-        while (teto < noAtual.n && chave_inicial >= noAtual.chaves[teto])
-            teto++;
-        posAtual = noAtual.filhos[teto];
-    }
-
-    if (!folha_encontrada)
+    if (!localizar_folha(a, chave_inicial, &noAtual, &pos_folha, &idx))
         return -1;
 
-    int idx = 0;
-    while (idx < noAtual.n && noAtual.itens[idx].chave < chave_inicial)
-        idx++;
-
-    int pos_folha = posAtual;
     size_t escritos = 0;
     for (int i = 0; i < qtd_blocos; i++) {
         int chave_esperada = chave_inicial + i;
@@ -661,7 +673,9 @@ int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
             item = &noAtual.itens[idx++];
         } else if (bmais_buscar(a, chave_esperada, &item_fallback)) {
             item = &item_fallback;
-            pos_folha = NULO;
+            if (i + 1 < qtd_blocos &&
+                !localizar_folha(a, chave_esperada + 1, &noAtual, &pos_folha, &idx))
+                return -1;
         } else {
             return -1;
         }

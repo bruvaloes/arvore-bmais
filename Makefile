@@ -51,5 +51,5 @@ test: recovery tests/gerar_arvore_teste tests/test_btree_frame
 	@rm -rf $(TEST_TMP)
 
 clean:
-	rm -f recovery player src/player/*.o tests/gerar_arvore_teste tests/test_btree_frame
+	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame
 	rm -rf $(TEST_TMP)
