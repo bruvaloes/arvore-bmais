@@ -1,6 +1,15 @@
+#ifndef _WIN32
+#define _FILE_OFFSET_BITS 64
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
 #include "bmais.h"
 #include "pilha.h"
 
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NULO (-1)
@@ -23,33 +32,59 @@ typedef struct {
     tNo nos[PILHA_MAX];
 } Caminho;
 
-static long posicao(int numero)
+static int64_t posicao(int numero)
 {
-    return (long)numero * sizeof(tNo);
+    return (int64_t)numero * (int64_t)sizeof(tNo);
+}
+
+static int bmais_seek(FILE *fp, int64_t offset, int origin)
+{
+#ifdef _WIN32
+    if (origin == SEEK_SET) {
+        fpos_t pos = (fpos_t)offset;
+        return fsetpos(fp, &pos);
+    }
+    return fseek(fp, (long)offset, origin);
+#else
+    return fseeko(fp, (off_t)offset, origin);
+#endif
+}
+
+static int64_t bmais_tell(FILE *fp)
+{
+#ifdef _WIN32
+    fpos_t pos;
+    return fgetpos(fp, &pos) == 0 ? (int64_t)pos : -1;
+#else
+    return (int64_t)ftello(fp);
+#endif
 }
 
 static bool ler_no(BMais *a, int numero, tNo *p)
 {
-    return numero != NULO
-        && fseek(a->dados, posicao(numero), SEEK_SET) == 0
+    return numero >= 0
+        && bmais_seek(a->dados, posicao(numero), SEEK_SET) == 0
         && fread(p, sizeof *p, 1, a->dados) == 1;
 }
 
 static bool salvar_no(BMais *a, int numero, const tNo *p)
 {
-    return fseek(a->dados, posicao(numero), SEEK_SET) == 0
+    return numero >= 0
+        && bmais_seek(a->dados, posicao(numero), SEEK_SET) == 0
         && fwrite(p, sizeof *p, 1, a->dados) == 1;
 }
 
 static int novo_no(BMais *a, const tNo *p)
 {
-    if (fseek(a->dados, 0, SEEK_END) != 0)
+    if (bmais_seek(a->dados, 0, SEEK_END) != 0)
         return NULO;
-    long bytes = ftell(a->dados);
-    if (bytes < 0 || bytes % (long)sizeof(tNo) != 0)
+    int64_t bytes = bmais_tell(a->dados);
+    if (bytes < 0 || bytes % (int64_t)sizeof(tNo) != 0)
         return NULO;
-    int numero = (int)(bytes / (long)sizeof(tNo));
-    return fwrite(p, sizeof *p, 1, a->dados) == 1 ? numero : NULO;
+    int64_t numero = bytes / (int64_t)sizeof(tNo);
+    if (numero > INT_MAX)
+        return NULO;
+    return fwrite(p, sizeof *p, 1, a->dados) == 1 ? (int)numero : NULO;
 }
 
 static bool salvar_raiz(BMais *a)
@@ -390,6 +425,39 @@ bool bmais_abrir(BMais *a, const char *dados, const char *raiz)
     } else if (fread(&a->raiz, sizeof a->raiz, 1, a->arquivo_raiz) != 1) {
         fclose(a->dados);
         fclose(a->arquivo_raiz);
+        a->dados = a->arquivo_raiz = NULL;
+        return false;
+    }
+    return true;
+}
+
+bool bmais_abrir_leitura(BMais *a, const char *dados, const char *raiz)
+{
+    a->dados = NULL;
+    a->arquivo_raiz = NULL;
+    a->raiz = NULO;
+
+    if (!dados || !raiz || strlen(dados) >= sizeof a->nome_dados)
+        return false;
+    strcpy(a->nome_dados, dados);
+
+    a->dados = fopen(dados, "rb");
+    if (!a->dados)
+        return false;
+    setvbuf(a->dados, NULL, _IOFBF, 262144);
+
+    a->arquivo_raiz = fopen(raiz, "rb");
+    if (!a->arquivo_raiz) {
+        fclose(a->dados);
+        a->dados = NULL;
+        return false;
+    }
+
+    if (fread(&a->raiz, sizeof a->raiz, 1, a->arquivo_raiz) != 1
+        || a->raiz == NULO) {
+        fclose(a->dados);
+        fclose(a->arquivo_raiz);
+        a->dados = a->arquivo_raiz = NULL;
         return false;
     }
     return true;
@@ -444,18 +512,25 @@ bool bmais_inserir(BMais *a, tItem item)
         return a->raiz != NULO && salvar_raiz(a);
     }
 
-    Caminho caminho;
-    tNo no;
-    int folha_num = procurar_folha(a, item.chave, &caminho, &no);
-    if (folha_num == NULO)
+    Caminho *caminho = malloc(sizeof *caminho);
+    if (!caminho)
         return false;
+
+    tNo no;
+    int folha_num = procurar_folha(a, item.chave, caminho, &no);
+    if (folha_num == NULO) {
+        free(caminho);
+        return false;
+    }
 
     int teto = 0;
     while (teto < no.n && no.itens[teto].chave < item.chave)
         teto++;
     if (teto < no.n && no.itens[teto].chave == item.chave) {
         no.itens[teto] = item;
-        return salvar_no(a, folha_num, &no);
+        bool ok = salvar_no(a, folha_num, &no);
+        free(caminho);
+        return ok;
     }
 
     if (no.n < BMAIS_MAX) {
@@ -463,7 +538,9 @@ bool bmais_inserir(BMais *a, tItem item)
             no.itens[j] = no.itens[j - 1];
         no.itens[teto] = item;
         no.n++;
-        return salvar_no(a, folha_num, &no);
+        bool ok = salvar_no(a, folha_num, &no);
+        free(caminho);
+        return ok;
     }
 
     tItem temp[BMAIS_MAX + 1];
@@ -480,31 +557,41 @@ bool bmais_inserir(BMais *a, tItem item)
         direita.itens[j] = temp[no.n + j];
 
     int direita_num = novo_no(a, &direita);
-    if (direita_num == NULO)
+    if (direita_num == NULO) {
+        free(caminho);
         return false;
+    }
     no.proxima = direita_num;
     int raiz_anterior = a->raiz;
 
-    if (!salvar_no(a, folha_num, &no)
-        || !inserir_nos_pais(a, &caminho, folha_num,
-                             direita.itens[0].chave, direita_num))
-        return false;
-    return a->raiz == raiz_anterior || salvar_raiz(a);
+    bool ok = salvar_no(a, folha_num, &no)
+        && inserir_nos_pais(a, caminho, folha_num,
+                            direita.itens[0].chave, direita_num)
+        && (a->raiz == raiz_anterior || salvar_raiz(a));
+    free(caminho);
+    return ok;
 }
 
 bool bmais_remover(BMais *a, int chave)
 {
-    Caminho caminho;
-    tNo eh_folha;
-    int folha_num = procurar_folha(a, chave, &caminho, &eh_folha);
-    if (folha_num == NULO)
+    Caminho *caminho = malloc(sizeof *caminho);
+    if (!caminho)
         return false;
+
+    tNo eh_folha;
+    int folha_num = procurar_folha(a, chave, caminho, &eh_folha);
+    if (folha_num == NULO) {
+        free(caminho);
+        return false;
+    }
 
     int teto = 0;
     while (teto < eh_folha.n && eh_folha.itens[teto].chave < chave)
         teto++;
-    if (teto == eh_folha.n || eh_folha.itens[teto].chave != chave)
+    if (teto == eh_folha.n || eh_folha.itens[teto].chave != chave) {
+        free(caminho);
         return false;
+    }
 
     bool menor_mudou = teto == 0;
     for (int j = teto; j < eh_folha.n - 1; j++)
@@ -512,7 +599,109 @@ bool bmais_remover(BMais *a, int chave)
     eh_folha.n--;
 
     int raiz_anterior = a->raiz;
-    if (!corrigir_folha(a, &caminho, folha_num, eh_folha, menor_mudou))
+    bool ok = corrigir_folha(a, caminho, folha_num, eh_folha, menor_mudou)
+        && (a->raiz == raiz_anterior || salvar_raiz(a));
+    free(caminho);
+    return ok;
+}
+
+/* Busca a primeira chave na arvore B+ e percorre as folhas encadeadas
+ * (no.proxima) para ler `qtd_blocos` chaves consecutivas em O(altura + folhas). */
+int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
+                         unsigned char *buffer, size_t tamanho_buffer)
+{
+    if (!a || !a->dados || !buffer || chave_inicial < 0 || qtd_blocos <= 0)
+        return -1;
+    if ((int64_t)chave_inicial + (int64_t)qtd_blocos - 1 > INT_MAX)
+        return -1;
+
+    tNo noAtual;
+    int posAtual = a->raiz;
+    bool folha_encontrada = false;
+
+    while (ler_no(a, posAtual, &noAtual)) {
+        if (noAtual.eh_folha) {
+            folha_encontrada = true;
+            break;
+        }
+        int teto = 0;
+        while (teto < noAtual.n && chave_inicial >= noAtual.chaves[teto])
+            teto++;
+        posAtual = noAtual.filhos[teto];
+    }
+
+    if (!folha_encontrada)
+        return -1;
+
+    int idx = 0;
+    while (idx < noAtual.n && noAtual.itens[idx].chave < chave_inicial)
+        idx++;
+
+    size_t escritos = 0;
+    for (int i = 0; i < qtd_blocos; i++) {
+        int chave_esperada = chave_inicial + i;
+        tItem item_fallback;
+        const tItem *item = NULL;
+
+        while (idx >= noAtual.n) {
+            if (noAtual.proxima == NULO || !ler_no(a, noAtual.proxima, &noAtual))
+                return -1;
+            idx = 0;
+        }
+
+        if (noAtual.itens[idx].chave == chave_esperada) {
+            item = &noAtual.itens[idx++];
+        } else if (bmais_buscar(a, chave_esperada, &item_fallback)) {
+            item = &item_fallback;
+        } else {
+            return -1;
+        }
+
+        if (item->tamanhoDados < 0 || item->tamanhoDados > BMAIS_BLOCO_TAM)
+            return -1;
+        size_t tam = (size_t)item->tamanhoDados;
+        if (escritos + tam > tamanho_buffer)
+            return -1;
+        if (tam > 0) {
+            memcpy(buffer + escritos, item->dados, tam);
+            escritos += tam;
+        }
+    }
+
+    return (int64_t)escritos;
+}
+
+bool btree_get_frame_custom(BMais *arvore, int indice_do_frame,
+                            int blocos_por_frame, unsigned char *buffer,
+                            size_t tamanho_buffer, size_t *bytes_lidos)
+{
+    if (!arvore || indice_do_frame < 0 || blocos_por_frame <= 0 || !buffer)
         return false;
-    return a->raiz == raiz_anterior || salvar_raiz(a);
+
+    int64_t chave_inicial = (int64_t)indice_do_frame * (int64_t)blocos_por_frame;
+    if (chave_inicial > INT_MAX)
+        return false;
+
+    int64_t lidos = bmais_ler_blocos(arvore, (int)chave_inicial,
+                                     blocos_por_frame, buffer, tamanho_buffer);
+    if (lidos < 0)
+        return false;
+
+    if (bytes_lidos)
+        *bytes_lidos = (size_t)lidos;
+    return true;
+}
+
+bool btree_get_frame(BMais *arvore, int indice_do_frame,
+                     unsigned char *buffer, size_t tamanho_buffer)
+{
+    if (tamanho_buffer < VIDEO_FRAME_BYTES)
+        return false;
+
+    size_t lidos = 0;
+    if (!btree_get_frame_custom(arvore, indice_do_frame, VIDEO_BLOCOS_POR_FRAME,
+                                buffer, tamanho_buffer, &lidos))
+        return false;
+
+    return lidos == VIDEO_FRAME_BYTES;
 }
