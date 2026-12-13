@@ -444,7 +444,7 @@ bool bmais_abrir_leitura(BMais *a, const char *dados, const char *raiz)
     a->dados = fopen(dados, "rb");
     if (!a->dados)
         return false;
-    setvbuf(a->dados, NULL, _IOFBF, 262144);
+    setvbuf(a->dados, NULL, _IOFBF, 1024 * 1024);
 
     a->arquivo_raiz = fopen(raiz, "rb");
     if (!a->arquivo_raiz) {
@@ -637,6 +637,7 @@ int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
     while (idx < noAtual.n && noAtual.itens[idx].chave < chave_inicial)
         idx++;
 
+    int pos_folha = posAtual;
     size_t escritos = 0;
     for (int i = 0; i < qtd_blocos; i++) {
         int chave_esperada = chave_inicial + i;
@@ -644,8 +645,15 @@ int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
         const tItem *item = NULL;
 
         while (idx >= noAtual.n) {
-            if (noAtual.proxima == NULO || !ler_no(a, noAtual.proxima, &noAtual))
+            int prox = noAtual.proxima;
+            if (prox == NULO)
                 return -1;
+            bool ok = (pos_folha != NULO && prox == pos_folha + 1)
+                          ? (fread(&noAtual, sizeof noAtual, 1, a->dados) == 1)
+                          : ler_no(a, prox, &noAtual);
+            if (!ok)
+                return -1;
+            pos_folha = prox;
             idx = 0;
         }
 
@@ -653,6 +661,7 @@ int64_t bmais_ler_blocos(BMais *a, int chave_inicial, int qtd_blocos,
             item = &noAtual.itens[idx++];
         } else if (bmais_buscar(a, chave_esperada, &item_fallback)) {
             item = &item_fallback;
+            pos_folha = NULO;
         } else {
             return -1;
         }
