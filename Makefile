@@ -1,8 +1,12 @@
 ifeq ($(OS),Windows_NT)
-  CC ?= gcc
+  ifeq ($(origin CC),default)
+    CC = gcc
+  endif
   SDL2_WIN_LIBS = -lmingw32 -lSDL2main -lSDL2
 else
-  CC ?= cc
+  ifeq ($(origin CC),default)
+    CC = cc
+  endif
   SDL2_WIN_LIBS = -lSDL2
 endif
 
@@ -18,18 +22,18 @@ else
 endif
 
 BTREE_SRC = src/btree/bmais.c src/btree/pilha.c
-PLAYER_VIDEO_SRC = src/player/sdl_video.c
+PLAYER_SRC = src/player/player.c src/player/sdl_video.c
 TEST_TMP = tests/tmp
 
 .PHONY: all clean test
 
-all: recovery
+all: recovery player
 
 recovery: src/recovery/recovery.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
 
-src/player/sdl_video.o: $(PLAYER_VIDEO_SRC) src/player/sdl_video.h
-	$(CC) $(CFLAGS) $(INCLUDES) $(SDL2_CFLAGS) -c -o $@ $(PLAYER_VIDEO_SRC)
+player: $(PLAYER_SRC) $(BTREE_SRC)
+	$(CC) $(CFLAGS) $(INCLUDES) $(SDL2_CFLAGS) -o $@ $^ $(SDL2_LIBS)
 
 tests/gerar_arvore_teste: tests/gerar_arvore_teste.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
