@@ -1,8 +1,24 @@
-CC = cc
+ifeq ($(OS),Windows_NT)
+  CC ?= gcc
+  SDL2_WIN_LIBS = -lmingw32 -lSDL2main -lSDL2
+else
+  CC ?= cc
+  SDL2_WIN_LIBS = -lSDL2
+endif
+
 CFLAGS = -std=c11 -Wall -Wextra -O2
-INCLUDES = -Isrc/btree
+INCLUDES = -Isrc/btree -Isrc/player
+
+ifdef SDL2_DIR
+  SDL2_CFLAGS = -I$(SDL2_DIR)/include -I$(SDL2_DIR)/include/SDL2
+  SDL2_LIBS   = -L$(SDL2_DIR)/lib $(SDL2_WIN_LIBS)
+else
+  SDL2_CFLAGS ?= $(shell sdl2-config --cflags 2>/dev/null || pkg-config --cflags sdl2 2>/dev/null)
+  SDL2_LIBS   ?= $(shell sdl2-config --libs 2>/dev/null || pkg-config --libs sdl2 2>/dev/null)
+endif
 
 BTREE_SRC = src/btree/bmais.c src/btree/pilha.c
+PLAYER_VIDEO_SRC = src/player/sdl_video.c
 TEST_TMP = tests/tmp
 
 .PHONY: all clean test
@@ -11,6 +27,9 @@ all: recovery
 
 recovery: src/recovery/recovery.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
+
+src/player/sdl_video.o: $(PLAYER_VIDEO_SRC) src/player/sdl_video.h
+	$(CC) $(CFLAGS) $(INCLUDES) $(SDL2_CFLAGS) -c -o $@ $(PLAYER_VIDEO_SRC)
 
 tests/gerar_arvore_teste: tests/gerar_arvore_teste.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
@@ -28,5 +47,5 @@ test: recovery tests/gerar_arvore_teste tests/test_btree_frame
 	@rm -rf $(TEST_TMP)
 
 clean:
-	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame
+	rm -f recovery player src/player/*.o tests/gerar_arvore_teste tests/test_btree_frame
 	rm -rf $(TEST_TMP)
