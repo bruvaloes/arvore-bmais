@@ -11,7 +11,10 @@ build/
 /recovery
 /player
 /tests/gerar_arvore_teste
+/tests/test_btree_frame
 /tests/tmp/
+*.exe
+SDL2.dll
 
 # SO / editores
 .DS_Store

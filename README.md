@@ -57,20 +57,39 @@ Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md).
 
 ## Como compilar e rodar
 
+### Pré-requisitos para o player (SDL2)
+
+- **macOS (Homebrew):** `brew install sdl2`
+- **Ubuntu / Debian / WSL2:** `sudo apt install build-essential libsdl2-dev`
+- **Windows (MinGW):** baixe o pacote `SDL2-devel-*-mingw.tar.gz` nas releases oficiais da SDL2 e passe `SDL2_DIR` para o `mingw32-make` (copiando `SDL2.dll` para a pasta do executável).
+
+### Compilação e execução
+
 ```bash
-# build (gera o binário ./recovery)
+# build completo (gera ./recovery e ./player)
 make
+
+# ou compile individualmente:
+make recovery
+make player
+
+# no Windows (MinGW):
+mingw32-make SDL2_DIR=C:/caminho/para/SDL2/i686-w64-mingw32 player
 
 # Entrega 1 — recria o arquivo .yuv a partir da árvore B+
 # arquivo_raiz é opcional: por padrão usa "raizABM.dat" na mesma pasta do arquivo de dados
 ./recovery original/arquivo.dat saida.yuv [arquivo_raiz]
+
+# Entrega 2 — player SDL2 lendo os frames diretamente da árvore B+ (3840x2160 @ 30 fps)
+# Pressione ESC ou Q para sair
+./player original/arquivo.dat [arquivo_raiz]
+
+# testes automatizados (recovery + btree_get_frame)
+make test
 ```
 
 Coloque `arquivo.dat` **e** o arquivo de raiz da árvore (ex.: `raizABM.dat`)
 dentro de `original/` — ambos são ignorados pelo git (ver `.gitignore`).
-
-_(Entregas 2/3 — player SDL — a ser preenchido conforme o projeto avança;
-SDL2 instalado via Homebrew no macOS: `brew install sdl2`)_
 
 ## Formato do vídeo
 
