@@ -127,7 +127,7 @@ bool sdl_video_update_yuv420p(SdlVideo *video, const unsigned char *frame_data)
     return true;
 }
 
-bool sdl_video_present(SdlVideo *video)
+bool sdl_video_renderizar_frame(SdlVideo *video)
 {
     if (!video || !video->renderer || !video->texture)
         return false;
@@ -137,6 +137,14 @@ bool sdl_video_present(SdlVideo *video)
         fprintf(stderr, "Erro ao renderizar frame: %s\n", SDL_GetError());
         return false;
     }
+
+    return true;
+}
+
+bool sdl_video_apresentar(SdlVideo *video)
+{
+    if (!video || !video->renderer)
+        return false;
 
     SDL_RenderPresent(video->renderer);
     return true;
