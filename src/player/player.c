@@ -2,6 +2,7 @@
 #include "frame_cache.h"
 #include "sdl_video.h"
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,6 +52,50 @@ static char *raiz_padrao(const char *dados)
 static double ticks_para_ms(uint64_t ticks, uint64_t freq)
 {
     return (double)ticks * 1000.0 / (double)freq;
+}
+
+static bool frame_existe(FrameCache *cache, BMais *arvore,
+                         unsigned char *frame_buf, int indice)
+{
+    return frame_cache_fetch_btree(cache, arvore, indice, frame_buf,
+                                   VIDEO_FRAME_BYTES, NULL);
+}
+
+/* Descobre quantos frames existem na arvore B+ por busca exponencial
+ * (dobra o indice sondado ate encontrar um invalido) seguida de busca
+ * binaria no intervalo encontrado. Usa o cache de frames para sondar,
+ * mas desfaz o efeito dessas sondagens nas estatisticas de hit/miss
+ * exibidas ao usuario, ja que nao correspondem a frames exibidos.
+ * Retorna 0 se nem o frame 0 existir. */
+static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
+                                  unsigned char *frame_buf)
+{
+    uint64_t hits_antes = cache->hits;
+    uint64_t misses_antes = cache->misses;
+
+    int total = 0;
+    if (frame_existe(cache, arvore, frame_buf, 0)) {
+        int lo = 0;
+        int hi = 1;
+        while (hi <= INT_MAX / 2 && frame_existe(cache, arvore, frame_buf, hi)) {
+            lo = hi;
+            hi *= 2;
+        }
+
+        while (lo + 1 < hi) {
+            int mid = lo + (hi - lo) / 2;
+            if (frame_existe(cache, arvore, frame_buf, mid))
+                lo = mid;
+            else
+                hi = mid;
+        }
+
+        total = lo + 1;
+    }
+
+    cache->hits = hits_antes;
+    cache->misses = misses_antes;
+    return total;
 }
 
 static void atualizar_titulo_janela(SdlVideo *video, int frame_idx,
@@ -127,6 +172,16 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    int total_frames_conhecido = descobrir_total_frames(&cache, &arvore, frame_buf);
+    if (total_frames_conhecido == 0) {
+        fprintf(stderr, "Nenhum frame valido encontrado na arvore B+.\n");
+        frame_cache_destroy(&cache);
+        free(frame_buf);
+        bmais_fechar(&arvore);
+        free(raiz_alocada);
+        return 1;
+    }
+
     SdlVideo video;
     if (!sdl_video_init(&video, "Arvore B+ YUV420P Player (3840x2160 @ 30 fps)",
                         VIDEO_LARGURA, VIDEO_ALTURA)) {
@@ -149,7 +204,6 @@ int main(int argc, char *argv[])
     int fps_alvo = VIDEO_FPS_PADRAO;
     int frame_atual = 0;
     int ultimo_frame_exibido = -1;
-    int total_frames_conhecido = -1; /* Descoberto dinamicamente ao atingir o fim */
 
     int frames_exibidos = 0;
     double soma_leitura_ms = 0.0;
