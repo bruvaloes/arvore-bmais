@@ -1,6 +1,7 @@
 #include "../btree/bmais.h"
 #include "frame_cache.h"
 #include "sdl_video.h"
+#include "yuv_filters.h"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -26,6 +27,7 @@ static void usage(const char *programa)
             "  PageUp/Down  : Saltar %d frames para frente / tras\n"
             "  + / -        : Aumentar / Diminuir taxa de quadros (FPS)\n"
             "  I            : Alternar reproducao normal / inversa\n"
+            "  F            : Alternar filtro YUV (Nenhum / Cinza / Negativo)\n"
             "  ESC / Q      : Sair\n",
             programa, SALTO_FRAMES);
 }
@@ -61,12 +63,6 @@ static bool frame_existe(FrameCache *cache, BMais *arvore,
                                    VIDEO_FRAME_BYTES, NULL);
 }
 
-/* Descobre quantos frames existem na arvore B+ por busca exponencial
- * (dobra o indice sondado ate encontrar um invalido) seguida de busca
- * binaria no intervalo encontrado. Usa o cache de frames para sondar,
- * mas desfaz o efeito dessas sondagens nas estatisticas de hit/miss
- * exibidas ao usuario, ja que nao correspondem a frames exibidos.
- * Retorna 0 se nem o frame 0 existir. */
 static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
                                   unsigned char *frame_buf)
 {
@@ -101,7 +97,8 @@ static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
 static void atualizar_titulo_janela(SdlVideo *video, int frame_idx,
                                     int total_frames_conhecido, int fps_alvo,
                                     double fps_real, bool pausado,
-                                    bool inverso, const FrameCache *cache)
+                                    bool inverso, FiltroYuv filtro,
+                                    const FrameCache *cache)
 {
     char total_str[24];
     if (total_frames_conhecido > 0)
@@ -114,13 +111,14 @@ static void atualizar_titulo_janela(SdlVideo *video, int frame_idx,
     if (total_acessos > 0)
         taxa_hit = ((double)cache->hits * 100.0) / (double)total_acessos;
 
-    char titulo[192];
+    char titulo[224];
     snprintf(titulo, sizeof titulo,
-             "Arvore B+ Player | Frame %d/%s | %s | Dir: %s | Alvo: %d fps (Real: %.1f) | Cache: %zu/%zu (%.0f%% hit)",
+             "Arvore B+ Player | Frame %d/%s | %s | Dir: %s | Filtro: %s | Alvo: %d fps (Real: %.1f) | Cache: %zu/%zu (%.0f%% hit)",
              frame_idx,
              total_str,
              pausado ? "PAUSADO" : "TOCANDO",
              inverso ? "INVERSA" : "NORMAL",
+             yuv_filtro_nome(filtro),
              fps_alvo,
              fps_real,
              cache->tamanho_atual,
@@ -201,9 +199,9 @@ int main(int argc, char *argv[])
     bool titulo_sujo = true;
     bool ignorar_proximo_fps = false;
 
+    FiltroYuv filtro_atual = FILTRO_NENHUM;
     int fps_alvo = VIDEO_FPS_PADRAO;
     int frame_atual = 0;
-    int ultimo_frame_exibido = -1;
 
     int frames_exibidos = 0;
     double soma_leitura_ms = 0.0;
@@ -236,7 +234,7 @@ int main(int argc, char *argv[])
 
                 case SDLK_RIGHT:
                     pausado = true;
-                    if (total_frames_conhecido < 0 || frame_atual + 1 < total_frames_conhecido) {
+                    if (frame_atual + 1 < total_frames_conhecido) {
                         frame_atual++;
                         precisa_atualizar_frame = true;
                         ignorar_proximo_fps = true;
@@ -254,7 +252,7 @@ int main(int argc, char *argv[])
 
                 case SDLK_PAGEUP:
                     frame_atual += SALTO_FRAMES;
-                    if (total_frames_conhecido > 0 && frame_atual >= total_frames_conhecido)
+                    if (frame_atual >= total_frames_conhecido)
                         frame_atual = total_frames_conhecido - 1;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
@@ -296,6 +294,12 @@ int main(int argc, char *argv[])
                     }
                     break;
 
+                case SDLK_f:
+                    filtro_atual = yuv_filtro_proximo(filtro_atual);
+                    precisa_atualizar_frame = true;
+                    ignorar_proximo_fps = true;
+                    break;
+
                 default:
                     break;
                 }
@@ -308,56 +312,24 @@ int main(int argc, char *argv[])
 
         if (precisa_atualizar_frame) {
             uint64_t t0 = SDL_GetPerformanceCounter();
-            uint64_t hits_antes_sondagem = cache.hits;
-            uint64_t misses_antes_sondagem = cache.misses;
             bool leu = frame_cache_fetch_btree(&cache, &arvore, frame_atual,
                                                frame_buf, VIDEO_FRAME_BYTES,
                                                NULL);
             uint64_t t1 = SDL_GetPerformanceCounter();
 
             if (!leu) {
-                if (frame_atual == 0) {
-                    fprintf(stderr, "Nenhum frame valido encontrado na arvore B+.\n");
-                    sdl_video_destroy(&video);
-                    frame_cache_destroy(&cache);
-                    free(frame_buf);
-                    bmais_fechar(&arvore);
-                    free(raiz_alocada);
-                    return 1;
-                }
-
-                /* Saltos (PageUp/Down) podem ultrapassar o fim real do video;
-                 * busca binaria pelo ultimo indice valido entre o limite
-                 * inferior conhecido e o frame que falhou. */
-                int lo = ultimo_frame_exibido >= 0 ? ultimo_frame_exibido : 0;
-                int hi = frame_atual;
-                while (lo + 1 < hi) {
-                    int mid = lo + (hi - lo) / 2;
-                    if (frame_cache_fetch_btree(&cache, &arvore, mid, frame_buf,
-                                                VIDEO_FRAME_BYTES, NULL))
-                        lo = mid;
-                    else
-                        hi = mid;
-                }
-                /* Nem a tentativa inicial (acima) nem as sondagens da busca
-                 * binaria sao buscas exibidas ao usuario, entao nao devem
-                 * contaminar a taxa de acerto do cache mostrada no titulo. */
-                cache.hits = hits_antes_sondagem;
-                cache.misses = misses_antes_sondagem;
-
-                if (total_frames_conhecido < 0)
-                    total_frames_conhecido = lo + 1;
-
-                /* Mantem precisa_atualizar_frame=true: a proxima volta do
-                 * loop busca (cache hit garantido pela sondagem acima) e
-                 * efetivamente apresenta o frame `lo` na tela, evitando que
-                 * a imagem exibida fique dessincronizada do titulo. */
-                frame_atual = lo;
-                pausado = true;
-                ignorar_proximo_fps = true;
-                titulo_sujo = true;
-                continue;
+                fprintf(stderr, "Falha ao ler frame %d da arvore B+.\n",
+                        frame_atual);
+                sdl_video_destroy(&video);
+                frame_cache_destroy(&cache);
+                free(frame_buf);
+                bmais_fechar(&arvore);
+                free(raiz_alocada);
+                return 1;
             }
+
+            yuv_aplicar_filtro(frame_buf, VIDEO_LARGURA, VIDEO_ALTURA,
+                               filtro_atual);
 
             if (!sdl_video_update_yuv420p(&video, frame_buf)
                 || !sdl_video_present(&video)) {
@@ -382,25 +354,19 @@ int main(int argc, char *argv[])
             soma_leitura_ms += ticks_para_ms(t1 - t0, perf_freq);
             soma_render_ms += ticks_para_ms(t2 - t1, perf_freq);
 
-            ultimo_frame_exibido = frame_atual;
             frames_exibidos++;
             precisa_atualizar_frame = false;
 
-            /* Em reproducao continua a taxa alvo pode chegar a 120 fps;
-             * atualizar o titulo a cada frame gera chamadas desnecessarias
-             * ao SO. So forca a atualizacao imediata quando algo relevante
-             * mudou (titulo_sujo), senao usa a mesma cadencia do throttle
-             * original (a cada 5 frames exibidos). */
             if (titulo_sujo || frames_exibidos % 5 == 0) {
                 atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
                                         fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
-                                        pausado, modo_inverso, &cache);
+                                        pausado, modo_inverso, filtro_atual, &cache);
                 titulo_sujo = false;
             }
         } else if (titulo_sujo) {
             atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
                                     fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
-                                    pausado, modo_inverso, &cache);
+                                    pausado, modo_inverso, filtro_atual, &cache);
             titulo_sujo = false;
         }
 
@@ -420,9 +386,8 @@ int main(int argc, char *argv[])
             continue;
         }
 
-        /* Hora de avancar ou retroceder para o proximo frame */
         if (!modo_inverso) {
-            if (total_frames_conhecido > 0 && frame_atual + 1 >= total_frames_conhecido) {
+            if (frame_atual + 1 >= total_frames_conhecido) {
                 pausado = true;
                 titulo_sujo = true;
             } else {
