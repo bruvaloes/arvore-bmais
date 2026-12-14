@@ -183,13 +183,15 @@ bool frame_cache_fetch_btree(FrameCache *cache, BMais *arvore, int frame_idx,
                              unsigned char *dest_buf, size_t dest_size,
                              bool *cache_hit_out)
 {
-    if (!arvore || !dest_buf || frame_idx < 0 || dest_size < VIDEO_FRAME_BYTES)
+    size_t tamanho_frame = cache ? cache->frame_bytes : VIDEO_FRAME_BYTES;
+
+    if (!arvore || !dest_buf || frame_idx < 0 || dest_size < tamanho_frame)
         return false;
 
     if (cache) {
         const unsigned char *cached = frame_cache_get(cache, frame_idx);
         if (cached) {
-            memcpy(dest_buf, cached, VIDEO_FRAME_BYTES);
+            memcpy(dest_buf, cached, tamanho_frame);
             if (cache_hit_out)
                 *cache_hit_out = true;
             return true;

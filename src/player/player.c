@@ -143,6 +143,8 @@ int main(int argc, char *argv[])
     bool pausado = false;
     bool modo_inverso = false;
     bool precisa_atualizar_frame = true;
+    bool titulo_sujo = true;
+    bool ignorar_proximo_fps = false;
 
     int fps_alvo = VIDEO_FPS_PADRAO;
     int frame_atual = 0;
@@ -172,9 +174,10 @@ int main(int argc, char *argv[])
 
                 case SDLK_SPACE:
                     pausado = !pausado;
-                    ultimo_tick_frame = SDL_GetPerformanceCounter();
-                    if (!pausado)
+                    if (!pausado) {
                         precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
+                    }
                     break;
 
                 case SDLK_RIGHT:
@@ -182,6 +185,7 @@ int main(int argc, char *argv[])
                     if (total_frames_conhecido < 0 || frame_atual + 1 < total_frames_conhecido) {
                         frame_atual++;
                         precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
                     }
                     break;
 
@@ -190,6 +194,7 @@ int main(int argc, char *argv[])
                     if (frame_atual > 0) {
                         frame_atual--;
                         precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
                     }
                     break;
 
@@ -198,7 +203,7 @@ int main(int argc, char *argv[])
                     if (total_frames_conhecido > 0 && frame_atual >= total_frames_conhecido)
                         frame_atual = total_frames_conhecido - 1;
                     precisa_atualizar_frame = true;
-                    ultimo_tick_frame = SDL_GetPerformanceCounter();
+                    ignorar_proximo_fps = true;
                     break;
 
                 case SDLK_PAGEDOWN:
@@ -206,7 +211,7 @@ int main(int argc, char *argv[])
                     if (frame_atual < 0)
                         frame_atual = 0;
                     precisa_atualizar_frame = true;
-                    ultimo_tick_frame = SDL_GetPerformanceCounter();
+                    ignorar_proximo_fps = true;
                     break;
 
                 case SDLK_PLUS:
@@ -230,7 +235,7 @@ int main(int argc, char *argv[])
 
                 case SDLK_i:
                     modo_inverso = !modo_inverso;
-                    ultimo_tick_frame = SDL_GetPerformanceCounter();
+                    ignorar_proximo_fps = true;
                     if (pausado) {
                         pausado = false;
                         precisa_atualizar_frame = true;
@@ -240,6 +245,7 @@ int main(int argc, char *argv[])
                 default:
                     break;
                 }
+                titulo_sujo = true;
             }
         }
 
@@ -248,10 +254,11 @@ int main(int argc, char *argv[])
 
         if (precisa_atualizar_frame) {
             uint64_t t0 = SDL_GetPerformanceCounter();
-            bool cache_hit = false;
+            uint64_t hits_antes_sondagem = cache.hits;
+            uint64_t misses_antes_sondagem = cache.misses;
             bool leu = frame_cache_fetch_btree(&cache, &arvore, frame_atual,
                                                frame_buf, VIDEO_FRAME_BYTES,
-                                               &cache_hit);
+                                               NULL);
             uint64_t t1 = SDL_GetPerformanceCounter();
 
             if (!leu) {
@@ -265,16 +272,36 @@ int main(int argc, char *argv[])
                     return 1;
                 }
 
-                /* Atingiu alem do ultimo frame disponivel na arvore B+:
-                 * registra o limite superior, recua para o ultimo frame valido e pausa. */
-                if (ultimo_frame_exibido >= 0 && total_frames_conhecido < 0)
-                    total_frames_conhecido = ultimo_frame_exibido + 1;
+                /* Saltos (PageUp/Down) podem ultrapassar o fim real do video;
+                 * busca binaria pelo ultimo indice valido entre o limite
+                 * inferior conhecido e o frame que falhou. */
+                int lo = ultimo_frame_exibido >= 0 ? ultimo_frame_exibido : 0;
+                int hi = frame_atual;
+                while (lo + 1 < hi) {
+                    int mid = lo + (hi - lo) / 2;
+                    if (frame_cache_fetch_btree(&cache, &arvore, mid, frame_buf,
+                                                VIDEO_FRAME_BYTES, NULL))
+                        lo = mid;
+                    else
+                        hi = mid;
+                }
+                /* Nem a tentativa inicial (acima) nem as sondagens da busca
+                 * binaria sao buscas exibidas ao usuario, entao nao devem
+                 * contaminar a taxa de acerto do cache mostrada no titulo. */
+                cache.hits = hits_antes_sondagem;
+                cache.misses = misses_antes_sondagem;
 
-                frame_atual = ultimo_frame_exibido >= 0 ? ultimo_frame_exibido : 0;
+                if (total_frames_conhecido < 0)
+                    total_frames_conhecido = lo + 1;
+
+                /* Mantem precisa_atualizar_frame=true: a proxima volta do
+                 * loop busca (cache hit garantido pela sondagem acima) e
+                 * efetivamente apresenta o frame `lo` na tela, evitando que
+                 * a imagem exibida fique dessincronizada do titulo. */
+                frame_atual = lo;
                 pausado = true;
-                precisa_atualizar_frame = false;
-                atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
-                                        fps_alvo, 0.0, pausado, modo_inverso, &cache);
+                ignorar_proximo_fps = true;
+                titulo_sujo = true;
                 continue;
             }
 
@@ -289,9 +316,13 @@ int main(int argc, char *argv[])
             }
             uint64_t t2 = SDL_GetPerformanceCounter();
 
-            double dt_frame_ms = ticks_para_ms(t2 - ultimo_tick_frame, perf_freq);
-            if (dt_frame_ms > 0.0)
-                fps_real_instantaneo = 1000.0 / dt_frame_ms;
+            if (ignorar_proximo_fps) {
+                ignorar_proximo_fps = false;
+            } else {
+                double dt_frame_ms = ticks_para_ms(t2 - ultimo_tick_frame, perf_freq);
+                if (dt_frame_ms > 0.0)
+                    fps_real_instantaneo = 1000.0 / dt_frame_ms;
+            }
             ultimo_tick_frame = t2;
 
             soma_leitura_ms += ticks_para_ms(t1 - t0, perf_freq);
@@ -301,13 +332,22 @@ int main(int argc, char *argv[])
             frames_exibidos++;
             precisa_atualizar_frame = false;
 
-            atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
-                                    fps_alvo, fps_real_instantaneo, pausado,
-                                    modo_inverso, &cache);
-        } else {
+            /* Em reproducao continua a taxa alvo pode chegar a 120 fps;
+             * atualizar o titulo a cada frame gera chamadas desnecessarias
+             * ao SO. So forca a atualizacao imediata quando algo relevante
+             * mudou (titulo_sujo), senao usa a mesma cadencia do throttle
+             * original (a cada 5 frames exibidos). */
+            if (titulo_sujo || frames_exibidos % 5 == 0) {
+                atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
+                                        fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
+                                        pausado, modo_inverso, &cache);
+                titulo_sujo = false;
+            }
+        } else if (titulo_sujo) {
             atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
                                     fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
                                     pausado, modo_inverso, &cache);
+            titulo_sujo = false;
         }
 
         if (pausado) {
@@ -330,6 +370,7 @@ int main(int argc, char *argv[])
         if (!modo_inverso) {
             if (total_frames_conhecido > 0 && frame_atual + 1 >= total_frames_conhecido) {
                 pausado = true;
+                titulo_sujo = true;
             } else {
                 frame_atual++;
                 precisa_atualizar_frame = true;
@@ -340,6 +381,7 @@ int main(int argc, char *argv[])
                 precisa_atualizar_frame = true;
             } else {
                 pausado = true;
+                titulo_sujo = true;
             }
         }
     }
