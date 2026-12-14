@@ -1,6 +1,8 @@
 #include "osd.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /* Espaco entre a borda do video e o painel do overlay. */
 #define OSD_MARGEM_EXTERNA_FRAC 0.025
@@ -158,59 +160,32 @@ static void desenhar_triangulo_preenchido(SDL_Renderer *renderer,
     }
 }
 
-/* Desenha um icone circular de "replay": um anel grosso (quase um C),
- * preenchido pixel a pixel, com uma seta na mesma espessura do anel
- * saindo tangente numa das pontas (parece "voar" do anel, como o
- * icone classico de refresh/redo). */
+/* Desenha o icone de "replay" (voltar ao inicio): uma barra vertical
+ * seguida de um triangulo apontando pra ela, no estilo classico do
+ * icone de "skip to start" (|<). Usa os mesmos retangulo/triangulo
+ * ja usados no icone de play/pause, pra garantir bordas limpas (sem
+ * depender de circulos por varredura de pixel, que ficam crus num
+ * botao pequeno). */
 static void desenhar_icone_replay(SDL_Renderer *r, SDL_Rect caixa)
 {
-    int cx = caixa.x + caixa.w / 2;
-    int cy = caixa.y + caixa.h / 2;
-    int raio_ext = (caixa.w < caixa.h ? caixa.w : caixa.h) / 2;
-    int raio_int = raio_ext * 55 / 100;
-    double largura_anel = (double)(raio_ext - raio_int);
+    int topo = caixa.y + caixa.h / 5;
+    int base = caixa.y + caixa.h - caixa.h / 5;
+    int centro_y = (topo + base) / 2;
 
-    const double gap_centro = 270.0;  /* topo */
-    const double gap_meia_largura = 18.0;
-    const double gap_ini = gap_centro - gap_meia_largura;
-    const double gap_fim = gap_centro + gap_meia_largura;
+    int barra_largura = caixa.w / 6;
+    int barra_x = caixa.x + caixa.w / 4;
+
+    SDL_Rect barra = {barra_x, topo, barra_largura, base - topo};
+
+    int tri_esquerda = barra_x + barra_largura + caixa.w / 10;
+    int tri_direita = caixa.x + caixa.w * 3 / 4;
+    SDL_Point p0 = {tri_direita, topo};
+    SDL_Point p1 = {tri_direita, base};
+    SDL_Point p2 = {tri_esquerda, centro_y};
 
     SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
-
-    for (int dy = -raio_ext; dy <= raio_ext; dy++) {
-        for (int dx = -raio_ext; dx <= raio_ext; dx++) {
-            int dist2 = dx * dx + dy * dy;
-            if (dist2 > raio_ext * raio_ext || dist2 < raio_int * raio_int)
-                continue;
-            double ang = atan2((double)dy, (double)dx) * 180.0 / M_PI;
-            double ang_mod = fmod(ang + 360.0, 360.0);
-            if (ang_mod >= gap_ini && ang_mod <= gap_fim)
-                continue;
-            SDL_RenderDrawPoint(r, cx + dx, cy + dy);
-        }
-    }
-
-    /* Seta na ponta do anel que fica em gap_fim (sentido horario),
-     * com a mesma espessura radial do anel, "continuando" o traco. */
-    double theta = gap_fim * M_PI / 180.0;
-    double raio_centro = (raio_int + raio_ext) / 2.0;
-    double px = cx + raio_centro * cos(theta);
-    double py = cy + raio_centro * sin(theta);
-    double tx = -sin(theta), ty = cos(theta); /* tangente, sentido horario */
-    double nx = cos(theta), ny = sin(theta);  /* radial, pra fora */
-
-    double comprimento = largura_anel * 2.6;
-    double meia_largura = largura_anel * 1.3;
-
-    double ponta_x = px + tx * comprimento * 0.6;
-    double ponta_y = py + ty * comprimento * 0.6;
-    double base_x = px - tx * comprimento * 0.4;
-    double base_y = py - ty * comprimento * 0.4;
-
-    SDL_Point p_ponta = {(int)ponta_x, (int)ponta_y};
-    SDL_Point p_esq = {(int)(base_x + nx * meia_largura), (int)(base_y + ny * meia_largura)};
-    SDL_Point p_dir = {(int)(base_x - nx * meia_largura), (int)(base_y - ny * meia_largura)};
-    desenhar_triangulo_preenchido(r, p_ponta, p_esq, p_dir);
+    preencher_retangulo(r, barra, 255, 255, 255, 235);
+    desenhar_triangulo_preenchido(r, p0, p1, p2);
 }
 
 void osd_desenhar(SdlVideo *video, bool pausado, bool fim_do_video,
@@ -338,6 +313,14 @@ OsdAcao osd_evento_mouse_down(SdlVideo *video, int x_janela, int y_janela,
     area_botao.y -= folga_topo;
     area_botao.w += 2 * folga;
     area_botao.h += folga_topo + folga;
+
+    if (getenv("OSD_DEBUG")) {
+        fprintf(stderr,
+                "[osd] clique janela=(%d,%d) logico=(%d,%d) botao=(%d,%d,%d,%d) "
+                "area_clicavel=(%d,%d,%d,%d)\n",
+                x_janela, y_janela, x, y, l.botao.x, l.botao.y, l.botao.w,
+                l.botao.h, area_botao.x, area_botao.y, area_botao.w, area_botao.h);
+    }
 
     if (ponto_no_retangulo(area_botao, x, y))
         return fim_do_video ? OSD_ACAO_REPLAY : OSD_ACAO_PLAY_PAUSE;
