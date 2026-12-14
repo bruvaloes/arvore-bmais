@@ -31,9 +31,6 @@ int main(void)
     SDL_GetWindowSize(video.window, &win_w, &win_h);
     fprintf(stderr, "janela: %dx%d, logico: %dx%d\n", win_w, win_h, VID_W, VID_H);
 
-    OsdEstado osd;
-    osd_init(&osd);
-
     /* Repete o ciclo de desenho (como o loop principal faz a cada tick)
      * bastante vezes, pausado/nao pausado/fim-de-video, pra pegar qualquer
      * out-of-bounds na rasterizacao dos retangulos arredondados, triangulo
@@ -75,66 +72,56 @@ int main(void)
     int x_botao_janela = (int)((botao_x + botao_lado / 2.0) * escala_x);
     int y_botao_janela = (int)((botao_y + botao_lado / 2.0) * escala_y);
 
-    /* Simula: pausar, clicar na barra de progresso (deve iniciar o
-     * arraste), e arrastar por varias posicoes x, incluindo fora dos
-     * limites da janela (arraste exagerado). */
     int total_frames = 300;
 
+    /* Clique no meio da barra de progresso deve ser um SEEK direto para o
+     * frame correspondente (sem nenhum estado de arraste). */
     int frame_destino = -999;
-    OsdAcao acao = osd_evento_mouse_down(&osd, &video, x_meio_barra_janela,
+    OsdAcao acao = osd_evento_mouse_down(&video, x_meio_barra_janela,
                                          y_barra_janela, total_frames, false,
                                          &frame_destino);
     VERIFICA(acao == OSD_ACAO_SEEK, "clique no meio da barra deveria ser SEEK");
-    VERIFICA(osd.arrastando_barra, "arrastando_barra deveria ficar true apos SEEK");
     VERIFICA(frame_destino >= 0 && frame_destino < total_frames,
-             "frame_destino do clique inicial fora do intervalo");
+             "frame_destino do clique fora do intervalo");
 
-    int xs[] = {0, -500, win_w / 4, win_w, win_w * 2, win_w - 1, -1, x_meio_barra_janela};
-    for (size_t i = 0; i < sizeof(xs) / sizeof(xs[0]); i++) {
-        int fd = -999;
-        bool houve = osd_evento_mouse_move(&osd, &video, xs[i], y_barra_janela,
-                                           total_frames, &fd);
-        VERIFICA(houve, "mouse_move durante arraste deveria retornar true");
-        VERIFICA(fd >= 0 && fd < total_frames,
-                 "frame_destino do arraste fora do intervalo");
+    /* Clique perto da ponta esquerda e da ponta direita da barra. */
+    int x_esq_janela = (int)((barra_x + barra_w * 0.05) * escala_x);
+    int x_dir_janela = (int)((barra_x + barra_w * 0.95) * escala_x);
 
-        /* Redesenha a cada "movimento", como o loop principal faria. */
-        VERIFICA(sdl_video_renderizar_frame(&video), "renderizar_frame falhou no arraste");
-        osd_desenhar(&video, true, false, fd, total_frames);
-        VERIFICA(sdl_video_apresentar(&video), "apresentar falhou no arraste");
-    }
+    frame_destino = -999;
+    acao = osd_evento_mouse_down(&video, x_esq_janela, y_barra_janela,
+                                 total_frames, false, &frame_destino);
+    VERIFICA(acao == OSD_ACAO_SEEK, "clique perto da esquerda da barra deveria ser SEEK");
+    VERIFICA(frame_destino >= 0 && frame_destino < total_frames / 4,
+             "clique perto da esquerda da barra deveria resultar em frame baixo");
 
-    osd_evento_mouse_up(&osd);
-    VERIFICA(!osd.arrastando_barra, "arrastando_barra deveria ficar false apos mouse_up");
-
-    /* Depois do mouse up, mover o mouse nao deve mais mudar nada. */
-    int fd_pos_up = -999;
-    bool houve_pos_up = osd_evento_mouse_move(&osd, &video, 0, y_barra_janela,
-                                              total_frames, &fd_pos_up);
-    VERIFICA(!houve_pos_up, "mouse_move apos mouse_up nao deveria ter efeito");
+    frame_destino = -999;
+    acao = osd_evento_mouse_down(&video, x_dir_janela, y_barra_janela,
+                                 total_frames, false, &frame_destino);
+    VERIFICA(acao == OSD_ACAO_SEEK, "clique perto da direita da barra deveria ser SEEK");
+    VERIFICA(frame_destino > total_frames * 3 / 4,
+             "clique perto da direita da barra deveria resultar em frame alto");
 
     /* Clique no botao de play/pause (fim_do_video=false). */
     frame_destino = -999;
-    acao = osd_evento_mouse_down(&osd, &video, x_botao_janela, y_botao_janela,
+    acao = osd_evento_mouse_down(&video, x_botao_janela, y_botao_janela,
                                  total_frames, false, &frame_destino);
     VERIFICA(acao == OSD_ACAO_PLAY_PAUSE, "clique no botao deveria ser PLAY_PAUSE");
 
     /* Mesmo clique, mas com fim_do_video=true: deve virar REPLAY. */
-    acao = osd_evento_mouse_down(&osd, &video, x_botao_janela, y_botao_janela,
+    acao = osd_evento_mouse_down(&video, x_botao_janela, y_botao_janela,
                                  total_frames, true, &frame_destino);
     VERIFICA(acao == OSD_ACAO_REPLAY,
              "clique no botao com fim_do_video deveria ser REPLAY");
 
     /* Clique fora de qualquer widget (topo da tela). */
-    acao = osd_evento_mouse_down(&osd, &video, win_w / 2, 10, total_frames,
+    acao = osd_evento_mouse_down(&video, win_w / 2, 10, total_frames,
                                  false, &frame_destino);
     VERIFICA(acao == OSD_ACAO_NENHUMA, "clique fora dos widgets deveria ser NENHUMA");
 
     /* total_frames == 1 (video de um frame so): clicar na barra nao deve
-     * iniciar arraste (nao ha o que buscar). */
-    OsdEstado osd2;
-    osd_init(&osd2);
-    acao = osd_evento_mouse_down(&osd2, &video, x_meio_barra_janela, y_barra_janela,
+     * gerar SEEK (nao ha o que buscar). */
+    acao = osd_evento_mouse_down(&video, x_meio_barra_janela, y_barra_janela,
                                  1, false, &frame_destino);
     VERIFICA(acao == OSD_ACAO_NENHUMA, "com total_frames=1 clique na barra deveria ser NENHUMA");
 

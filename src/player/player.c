@@ -221,9 +221,6 @@ int main(int argc, char *argv[])
 
     const uint64_t perf_freq = SDL_GetPerformanceFrequency();
 
-    OsdEstado osd;
-    osd_init(&osd);
-
     bool executando = true;
     bool pausado = false;
     bool modo_inverso = false;
@@ -341,24 +338,11 @@ int main(int argc, char *argv[])
                     break;
                 }
                 titulo_sujo = true;
-            } else if (evento.type == SDL_MOUSEMOTION) {
-                int frame_destino;
-                if (osd_evento_mouse_move(&osd, &video, evento.motion.x,
-                                          evento.motion.y, total_frames_conhecido,
-                                          &frame_destino)
-                    && frame_destino != frame_atual) {
-                    frame_atual = frame_destino;
-                    pausado = true;
-                    fim_do_video = false;
-                    precisa_atualizar_frame = true;
-                    ignorar_proximo_fps = true;
-                    titulo_sujo = true;
-                }
             } else if (evento.type == SDL_MOUSEBUTTONDOWN
                       && evento.button.button == SDL_BUTTON_LEFT) {
                 int frame_destino;
-                OsdAcao acao = osd_evento_mouse_down(&osd, &video,
-                                                     evento.button.x, evento.button.y,
+                OsdAcao acao = osd_evento_mouse_down(&video, evento.button.x,
+                                                     evento.button.y,
                                                      total_frames_conhecido,
                                                      fim_do_video, &frame_destino);
                 if (acao == OSD_ACAO_PLAY_PAUSE) {
@@ -380,9 +364,6 @@ int main(int argc, char *argv[])
                     ignorar_proximo_fps = true;
                     titulo_sujo = true;
                 }
-            } else if (evento.type == SDL_MOUSEBUTTONUP
-                      && evento.button.button == SDL_BUTTON_LEFT) {
-                osd_evento_mouse_up(&osd);
             }
         }
 

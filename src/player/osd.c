@@ -152,40 +152,50 @@ static void desenhar_triangulo_preenchido(SDL_Renderer *renderer,
     }
 }
 
-/* Desenha um icone circular de "replay" (seta em arco de ~290 graus com
- * uma ponta de seta), aproximado por segmentos radiais de 1 grau. */
+/* Desenha um icone circular de "replay": um anel preenchido pixel a
+ * pixel (bordas bem mais lisas que tracar segmentos finos por grau)
+ * com um vao no topo, de onde "sai" uma seta tangente ao anel. */
 static void desenhar_icone_replay(SDL_Renderer *r, SDL_Rect caixa)
 {
     int cx = caixa.x + caixa.w / 2;
     int cy = caixa.y + caixa.h / 2;
     int raio_ext = (caixa.w < caixa.h ? caixa.w : caixa.h) / 2;
-    int raio_int = raio_ext * 6 / 10;
+    int raio_int = raio_ext * 58 / 100;
 
     SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
 
-    for (int graus = -205; graus <= 115; graus++) {
-        double rad = graus * M_PI / 180.0;
-        double cosv = cos(rad), sinv = sin(rad);
-        int x_ext = cx + (int)(raio_ext * cosv);
-        int y_ext = cy + (int)(raio_ext * sinv);
-        int x_int = cx + (int)(raio_int * cosv);
-        int y_int = cy + (int)(raio_int * sinv);
-        SDL_RenderDrawLine(r, x_int, y_int, x_ext, y_ext);
+    for (int dy = -raio_ext; dy <= raio_ext; dy++) {
+        for (int dx = -raio_ext; dx <= raio_ext; dx++) {
+            int dist2 = dx * dx + dy * dy;
+            if (dist2 > raio_ext * raio_ext || dist2 < raio_int * raio_int)
+                continue;
+            double ang = atan2((double)dy, (double)dx) * 180.0 / M_PI;
+            double ang_mod = fmod(ang + 360.0, 360.0);
+            if (ang_mod >= 245.0 && ang_mod <= 295.0)
+                continue; /* vao no topo, por onde a seta "sai" */
+            SDL_RenderDrawPoint(r, cx + dx, cy + dy);
+        }
     }
 
-    double rad_ponta = 115.0 * M_PI / 180.0;
-    int xp = cx + (int)(raio_ext * 0.8 * cos(rad_ponta));
-    int yp = cy + (int)(raio_ext * 0.8 * sin(rad_ponta));
-    SDL_Point p0 = {xp - raio_ext * 2 / 5, yp - raio_ext / 6};
-    SDL_Point p1 = {xp + raio_ext / 6, yp - raio_ext * 2 / 5};
-    SDL_Point p2 = {xp + raio_ext / 5, yp + raio_ext / 4};
-    desenhar_triangulo_preenchido(r, p0, p1, p2);
-}
+    /* Ponta de seta tangente ao anel, numa extremidade do vao. */
+    double theta = 295.0 * M_PI / 180.0;
+    double px = cx + raio_ext * cos(theta);
+    double py = cy + raio_ext * sin(theta);
+    double tx = -sin(theta), ty = cos(theta);
+    double nx = cos(theta), ny = sin(theta);
 
-void osd_init(OsdEstado *osd)
-{
-    if (osd)
-        osd->arrastando_barra = false;
+    double comprimento = raio_ext * 0.95;
+    double meia_largura = raio_ext * 0.55;
+
+    double base_x = px - tx * comprimento * 0.5;
+    double base_y = py - ty * comprimento * 0.5;
+    double ponta_x = px + tx * comprimento * 0.5;
+    double ponta_y = py + ty * comprimento * 0.5;
+
+    SDL_Point p_ponta = {(int)ponta_x, (int)ponta_y};
+    SDL_Point p_esq = {(int)(base_x + nx * meia_largura), (int)(base_y + ny * meia_largura)};
+    SDL_Point p_dir = {(int)(base_x - nx * meia_largura), (int)(base_y - ny * meia_largura)};
+    desenhar_triangulo_preenchido(r, p_ponta, p_esq, p_dir);
 }
 
 void osd_desenhar(SdlVideo *video, bool pausado, bool fim_do_video,
@@ -295,12 +305,11 @@ static int calcular_frame_da_barra(const OsdLayout *l, int x_logico,
     return (int)(fracao * (double)(total_frames - 1) + 0.5);
 }
 
-OsdAcao osd_evento_mouse_down(OsdEstado *osd, SdlVideo *video,
-                              int x_janela, int y_janela,
+OsdAcao osd_evento_mouse_down(SdlVideo *video, int x_janela, int y_janela,
                               int total_frames, bool fim_do_video,
                               int *frame_destino)
 {
-    if (!osd || !video)
+    if (!video)
         return OSD_ACAO_NENHUMA;
 
     int x, y;
@@ -314,33 +323,10 @@ OsdAcao osd_evento_mouse_down(OsdEstado *osd, SdlVideo *video,
     area_clique.x = l.barra_track.x;
     area_clique.w = l.barra_track.w;
     if (total_frames > 1 && ponto_no_retangulo(area_clique, x, y)) {
-        osd->arrastando_barra = true;
         if (frame_destino)
             *frame_destino = calcular_frame_da_barra(&l, x, total_frames);
         return OSD_ACAO_SEEK;
     }
 
     return OSD_ACAO_NENHUMA;
-}
-
-bool osd_evento_mouse_move(const OsdEstado *osd, SdlVideo *video,
-                           int x_janela, int y_janela,
-                           int total_frames, int *frame_destino)
-{
-    if (!osd || !osd->arrastando_barra || !video)
-        return false;
-
-    int x, y;
-    mapear_para_logico(video, x_janela, y_janela, &x, &y);
-    OsdLayout l = osd_calcular_layout(video);
-
-    if (frame_destino)
-        *frame_destino = calcular_frame_da_barra(&l, x, total_frames);
-    return true;
-}
-
-void osd_evento_mouse_up(OsdEstado *osd)
-{
-    if (osd)
-        osd->arrastando_barra = false;
 }
