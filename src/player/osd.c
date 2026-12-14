@@ -1,15 +1,27 @@
 #include "osd.h"
 
-#define OSD_MARGEM_FRAC 0.02
-#define OSD_ALTURA_FAIXA_FRAC 0.07
-#define OSD_BOTAO_FRAC 0.85
-#define OSD_ESPACO_BOTAO_BARRA_FRAC 0.015
-#define OSD_BARRA_ALTURA_FRAC 0.10
+#include <math.h>
+
+/* Espaco entre a borda do video e o painel do overlay. */
+#define OSD_MARGEM_EXTERNA_FRAC 0.025
+
+/* Espacamento interno do painel (entre suas bordas e a barra/botao). */
+#define OSD_PADDING_FRAC 0.012
+
+#define OSD_BARRA_ALTURA_FRAC 0.009
+#define OSD_ESPACO_BARRA_BOTAO_FRAC 0.014
+#define OSD_BOTAO_LADO_FRAC 0.05
+
+#define OSD_RAIO_PAINEL_FRAC 0.010
+#define OSD_RAIO_BOTAO_FRAC 0.35  /* fracao do lado do botao */
+#define OSD_RAIO_BARRA_FRAC 0.5   /* fracao da altura da barra (pontas arredondadas) */
 
 typedef struct {
     SDL_Rect faixa;
     SDL_Rect botao;
     SDL_Rect barra_track;
+    int raio_painel;
+    int raio_botao;
 } OsdLayout;
 
 static OsdLayout osd_calcular_layout(const SdlVideo *video)
@@ -17,31 +29,36 @@ static OsdLayout osd_calcular_layout(const SdlVideo *video)
     OsdLayout l;
     int w = video->video_width;
     int h = video->video_height;
-    int margem = (int)(h * OSD_MARGEM_FRAC);
-    int altura_faixa = (int)(h * OSD_ALTURA_FAIXA_FRAC);
 
-    l.faixa.x = 0;
-    l.faixa.y = h - altura_faixa;
-    l.faixa.w = w;
-    l.faixa.h = altura_faixa;
-
-    int botao_lado = (int)(altura_faixa * OSD_BOTAO_FRAC);
-    l.botao.x = margem;
-    l.botao.y = l.faixa.y + (altura_faixa - botao_lado) / 2;
-    l.botao.w = botao_lado;
-    l.botao.h = botao_lado;
-
-    int espaco = (int)(h * OSD_ESPACO_BOTAO_BARRA_FRAC);
-    int barra_altura = (int)(altura_faixa * OSD_BARRA_ALTURA_FRAC);
+    int margem_externa = (int)(h * OSD_MARGEM_EXTERNA_FRAC);
+    int padding = (int)(h * OSD_PADDING_FRAC);
+    int barra_altura = (int)(h * OSD_BARRA_ALTURA_FRAC);
     if (barra_altura < 4)
         barra_altura = 4;
+    int espaco = (int)(h * OSD_ESPACO_BARRA_BOTAO_FRAC);
+    int botao_lado = (int)(h * OSD_BOTAO_LADO_FRAC);
 
-    l.barra_track.x = l.botao.x + l.botao.w + espaco;
-    l.barra_track.w = (w - margem) - l.barra_track.x;
+    int altura_painel = padding + barra_altura + espaco + botao_lado + padding;
+
+    l.faixa.x = margem_externa;
+    l.faixa.w = w - 2 * margem_externa;
+    l.faixa.h = altura_painel;
+    l.faixa.y = h - margem_externa - altura_painel;
+
+    l.barra_track.x = l.faixa.x + padding;
+    l.barra_track.w = l.faixa.w - 2 * padding;
     if (l.barra_track.w < 10)
         l.barra_track.w = 10;
     l.barra_track.h = barra_altura;
-    l.barra_track.y = l.faixa.y + (altura_faixa - barra_altura) / 2;
+    l.barra_track.y = l.faixa.y + padding;
+
+    l.botao.w = botao_lado;
+    l.botao.h = botao_lado;
+    l.botao.x = l.faixa.x + (l.faixa.w - botao_lado) / 2;
+    l.botao.y = l.barra_track.y + l.barra_track.h + espaco;
+
+    l.raio_painel = (int)(h * OSD_RAIO_PAINEL_FRAC);
+    l.raio_botao = (int)(botao_lado * OSD_RAIO_BOTAO_FRAC);
 
     return l;
 }
@@ -51,6 +68,47 @@ static void preencher_retangulo(SDL_Renderer *r, SDL_Rect rect,
 {
     SDL_SetRenderDrawColor(r, red, g, b, a);
     SDL_RenderFillRect(r, &rect);
+}
+
+/* Preenche um retangulo com cantos arredondados: um retangulo central
+ * (largura total, altura menos os raios) + duas faixas laterais
+ * (altura do meio, so nas bordas) + 4 quadrantes de circulo nos
+ * cantos, calculados por varredura de linha (sem depender de
+ * SDL_RenderGeometry nem de nenhuma lib de desenho externa). As pecas
+ * nao se sobrepoem, para nao escurecer a cor em dobro com blend. */
+static void preencher_retangulo_arredondado(SDL_Renderer *r, SDL_Rect rect,
+                                            int raio, Uint8 red, Uint8 g,
+                                            Uint8 b, Uint8 a)
+{
+    if (raio <= 0 || raio * 2 > rect.w || raio * 2 > rect.h) {
+        preencher_retangulo(r, rect, red, g, b, a);
+        return;
+    }
+
+    SDL_Rect centro = {rect.x + raio, rect.y, rect.w - 2 * raio, rect.h};
+    SDL_Rect esquerda = {rect.x, rect.y + raio, raio, rect.h - 2 * raio};
+    SDL_Rect direita = {rect.x + rect.w - raio, rect.y + raio, raio,
+                        rect.h - 2 * raio};
+    preencher_retangulo(r, centro, red, g, b, a);
+    preencher_retangulo(r, esquerda, red, g, b, a);
+    preencher_retangulo(r, direita, red, g, b, a);
+
+    SDL_SetRenderDrawColor(r, red, g, b, a);
+    for (int dy = 0; dy < raio; dy++) {
+        int dist_y = raio - dy;
+        int dx = (int)sqrt((double)(raio * raio - dist_y * dist_y));
+        if (dx <= 0)
+            continue;
+
+        int topo_y = rect.y + dy;
+        int base_y = rect.y + rect.h - 1 - dy;
+        int x_direita = rect.x + rect.w - raio;
+
+        SDL_RenderDrawLine(r, rect.x + raio - dx, topo_y, rect.x + raio - 1, topo_y);
+        SDL_RenderDrawLine(r, rect.x + raio - dx, base_y, rect.x + raio - 1, base_y);
+        SDL_RenderDrawLine(r, x_direita, topo_y, x_direita + dx - 1, topo_y);
+        SDL_RenderDrawLine(r, x_direita, base_y, x_direita + dx - 1, base_y);
+    }
 }
 
 /* Preenche um triangulo arbitrario varrendo uma linha horizontal por
@@ -94,14 +152,44 @@ static void desenhar_triangulo_preenchido(SDL_Renderer *renderer,
     }
 }
 
+/* Desenha um icone circular de "replay" (seta em arco de ~290 graus com
+ * uma ponta de seta), aproximado por segmentos radiais de 1 grau. */
+static void desenhar_icone_replay(SDL_Renderer *r, SDL_Rect caixa)
+{
+    int cx = caixa.x + caixa.w / 2;
+    int cy = caixa.y + caixa.h / 2;
+    int raio_ext = (caixa.w < caixa.h ? caixa.w : caixa.h) / 2;
+    int raio_int = raio_ext * 6 / 10;
+
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
+
+    for (int graus = -205; graus <= 115; graus++) {
+        double rad = graus * M_PI / 180.0;
+        double cosv = cos(rad), sinv = sin(rad);
+        int x_ext = cx + (int)(raio_ext * cosv);
+        int y_ext = cy + (int)(raio_ext * sinv);
+        int x_int = cx + (int)(raio_int * cosv);
+        int y_int = cy + (int)(raio_int * sinv);
+        SDL_RenderDrawLine(r, x_int, y_int, x_ext, y_ext);
+    }
+
+    double rad_ponta = 115.0 * M_PI / 180.0;
+    int xp = cx + (int)(raio_ext * 0.8 * cos(rad_ponta));
+    int yp = cy + (int)(raio_ext * 0.8 * sin(rad_ponta));
+    SDL_Point p0 = {xp - raio_ext * 2 / 5, yp - raio_ext / 6};
+    SDL_Point p1 = {xp + raio_ext / 6, yp - raio_ext * 2 / 5};
+    SDL_Point p2 = {xp + raio_ext / 5, yp + raio_ext / 4};
+    desenhar_triangulo_preenchido(r, p0, p1, p2);
+}
+
 void osd_init(OsdEstado *osd)
 {
     if (osd)
         osd->arrastando_barra = false;
 }
 
-void osd_desenhar(SdlVideo *video, bool pausado, int frame_atual,
-                  int total_frames)
+void osd_desenhar(SdlVideo *video, bool pausado, bool fim_do_video,
+                  int frame_atual, int total_frames)
 {
     if (!video || !video->renderer)
         return;
@@ -113,33 +201,11 @@ void osd_desenhar(SdlVideo *video, bool pausado, int frame_atual,
     SDL_GetRenderDrawBlendMode(r, &modo_anterior);
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
 
-    preencher_retangulo(r, l.faixa, 0, 0, 0, 140);
+    preencher_retangulo_arredondado(r, l.faixa, l.raio_painel, 0, 0, 0, 140);
 
-    preencher_retangulo(r, l.botao, 255, 255, 255, 50);
-    if (pausado) {
-        int topo = l.botao.y + l.botao.h / 5;
-        int base = l.botao.y + l.botao.h - l.botao.h / 5;
-        int esquerda = l.botao.x + l.botao.w * 2 / 5;
-        int direita = l.botao.x + l.botao.w * 3 / 4;
-        SDL_Point p0 = {esquerda, topo};
-        SDL_Point p1 = {esquerda, base};
-        SDL_Point p2 = {direita, (topo + base) / 2};
-        SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
-        desenhar_triangulo_preenchido(r, p0, p1, p2);
-    } else {
-        int barra_largura = l.botao.w / 5;
-        int espaco = l.botao.w / 6;
-        int topo = l.botao.y + l.botao.h / 5;
-        int altura = l.botao.h - 2 * (l.botao.h / 5);
-        SDL_Rect b1 = {l.botao.x + l.botao.w / 2 - espaco / 2 - barra_largura,
-                       topo, barra_largura, altura};
-        SDL_Rect b2 = {l.botao.x + l.botao.w / 2 + espaco / 2,
-                       topo, barra_largura, altura};
-        preencher_retangulo(r, b1, 255, 255, 255, 235);
-        preencher_retangulo(r, b2, 255, 255, 255, 235);
-    }
-
-    preencher_retangulo(r, l.barra_track, 255, 255, 255, 70);
+    /* Barra de progresso (cantos arredondados nas pontas). */
+    preencher_retangulo_arredondado(r, l.barra_track, l.barra_track.h / 2,
+                                    255, 255, 255, 70);
 
     double fracao = 0.0;
     if (total_frames > 1)
@@ -151,7 +217,13 @@ void osd_desenhar(SdlVideo *video, bool pausado, int frame_atual,
 
     SDL_Rect preenchido = l.barra_track;
     preenchido.w = (int)(l.barra_track.w * fracao);
-    preencher_retangulo(r, preenchido, 255, 255, 255, 220);
+    if (preenchido.w > 0) {
+        int raio_preenchido = l.barra_track.h / 2;
+        if (raio_preenchido * 2 > preenchido.w)
+            raio_preenchido = preenchido.w / 2;
+        preencher_retangulo_arredondado(r, preenchido, raio_preenchido,
+                                        255, 255, 255, 220);
+    }
 
     int lado_alca = l.barra_track.h * 3;
     SDL_Rect alca;
@@ -159,7 +231,35 @@ void osd_desenhar(SdlVideo *video, bool pausado, int frame_atual,
     alca.h = lado_alca;
     alca.x = l.barra_track.x + preenchido.w - lado_alca / 2;
     alca.y = l.barra_track.y + l.barra_track.h / 2 - lado_alca / 2;
-    preencher_retangulo(r, alca, 255, 255, 255, 235);
+    preencher_retangulo_arredondado(r, alca, lado_alca / 2, 255, 255, 255, 235);
+
+    /* Botao de play/pause/replay, centralizado abaixo da barra. */
+    preencher_retangulo_arredondado(r, l.botao, l.raio_botao, 255, 255, 255, 50);
+
+    if (fim_do_video) {
+        desenhar_icone_replay(r, l.botao);
+    } else if (pausado) {
+        int topo = l.botao.y + l.botao.h / 5;
+        int base = l.botao.y + l.botao.h - l.botao.h / 5;
+        int esquerda = l.botao.x + l.botao.w * 2 / 5;
+        int direita = l.botao.x + l.botao.w * 3 / 4;
+        SDL_Point p0 = {esquerda, topo};
+        SDL_Point p1 = {esquerda, base};
+        SDL_Point p2 = {direita, (topo + base) / 2};
+        SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
+        desenhar_triangulo_preenchido(r, p0, p1, p2);
+    } else {
+        int barra_largura = l.botao.w / 5;
+        int espaco_barras = l.botao.w / 6;
+        int topo = l.botao.y + l.botao.h / 5;
+        int altura = l.botao.h - 2 * (l.botao.h / 5);
+        SDL_Rect b1 = {l.botao.x + l.botao.w / 2 - espaco_barras / 2 - barra_largura,
+                       topo, barra_largura, altura};
+        SDL_Rect b2 = {l.botao.x + l.botao.w / 2 + espaco_barras / 2,
+                       topo, barra_largura, altura};
+        preencher_retangulo(r, b1, 255, 255, 255, 235);
+        preencher_retangulo(r, b2, 255, 255, 255, 235);
+    }
 
     SDL_SetRenderDrawBlendMode(r, modo_anterior);
 }
@@ -197,7 +297,8 @@ static int calcular_frame_da_barra(const OsdLayout *l, int x_logico,
 
 OsdAcao osd_evento_mouse_down(OsdEstado *osd, SdlVideo *video,
                               int x_janela, int y_janela,
-                              int total_frames, int *frame_destino)
+                              int total_frames, bool fim_do_video,
+                              int *frame_destino)
 {
     if (!osd || !video)
         return OSD_ACAO_NENHUMA;
@@ -207,7 +308,7 @@ OsdAcao osd_evento_mouse_down(OsdEstado *osd, SdlVideo *video,
     OsdLayout l = osd_calcular_layout(video);
 
     if (ponto_no_retangulo(l.botao, x, y))
-        return OSD_ACAO_PLAY_PAUSE;
+        return fim_do_video ? OSD_ACAO_REPLAY : OSD_ACAO_PLAY_PAUSE;
 
     SDL_Rect area_clique = l.faixa;
     area_clique.x = l.barra_track.x;

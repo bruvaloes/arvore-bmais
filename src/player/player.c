@@ -230,6 +230,7 @@ int main(int argc, char *argv[])
     bool precisa_atualizar_frame = true;
     bool titulo_sujo = true;
     bool ignorar_proximo_fps = false;
+    bool fim_do_video = false;
 
     int fps_alvo = VIDEO_FPS_PADRAO;
     int frame_atual = 0;
@@ -257,12 +258,21 @@ int main(int argc, char *argv[])
                     break;
 
                 case SDLK_SPACE:
-                    alternar_pausa(&pausado, &precisa_atualizar_frame,
-                                  &ignorar_proximo_fps);
+                    if (fim_do_video) {
+                        frame_atual = modo_inverso ? total_frames_conhecido - 1 : 0;
+                        pausado = false;
+                        precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
+                        fim_do_video = false;
+                    } else {
+                        alternar_pausa(&pausado, &precisa_atualizar_frame,
+                                      &ignorar_proximo_fps);
+                    }
                     break;
 
                 case SDLK_RIGHT:
                     pausado = true;
+                    fim_do_video = false;
                     if (total_frames_conhecido < 0 || frame_atual + 1 < total_frames_conhecido) {
                         frame_atual++;
                         precisa_atualizar_frame = true;
@@ -272,6 +282,7 @@ int main(int argc, char *argv[])
 
                 case SDLK_LEFT:
                     pausado = true;
+                    fim_do_video = false;
                     if (frame_atual > 0) {
                         frame_atual--;
                         precisa_atualizar_frame = true;
@@ -280,6 +291,7 @@ int main(int argc, char *argv[])
                     break;
 
                 case SDLK_PAGEUP:
+                    fim_do_video = false;
                     frame_atual += SALTO_FRAMES;
                     if (total_frames_conhecido > 0 && frame_atual >= total_frames_conhecido)
                         frame_atual = total_frames_conhecido - 1;
@@ -288,6 +300,7 @@ int main(int argc, char *argv[])
                     break;
 
                 case SDLK_PAGEDOWN:
+                    fim_do_video = false;
                     frame_atual -= SALTO_FRAMES;
                     if (frame_atual < 0)
                         frame_atual = 0;
@@ -317,6 +330,7 @@ int main(int argc, char *argv[])
                 case SDLK_i:
                     modo_inverso = !modo_inverso;
                     ignorar_proximo_fps = true;
+                    fim_do_video = false;
                     if (pausado) {
                         pausado = false;
                         precisa_atualizar_frame = true;
@@ -335,6 +349,7 @@ int main(int argc, char *argv[])
                     && frame_destino != frame_atual) {
                     frame_atual = frame_destino;
                     pausado = true;
+                    fim_do_video = false;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     titulo_sujo = true;
@@ -345,14 +360,22 @@ int main(int argc, char *argv[])
                 OsdAcao acao = osd_evento_mouse_down(&osd, &video,
                                                      evento.button.x, evento.button.y,
                                                      total_frames_conhecido,
-                                                     &frame_destino);
+                                                     fim_do_video, &frame_destino);
                 if (acao == OSD_ACAO_PLAY_PAUSE) {
                     alternar_pausa(&pausado, &precisa_atualizar_frame,
                                   &ignorar_proximo_fps);
                     titulo_sujo = true;
+                } else if (acao == OSD_ACAO_REPLAY) {
+                    frame_atual = modo_inverso ? total_frames_conhecido - 1 : 0;
+                    pausado = false;
+                    precisa_atualizar_frame = true;
+                    ignorar_proximo_fps = true;
+                    fim_do_video = false;
+                    titulo_sujo = true;
                 } else if (acao == OSD_ACAO_SEEK) {
                     frame_atual = frame_destino;
                     pausado = true;
+                    fim_do_video = false;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     titulo_sujo = true;
@@ -409,6 +432,7 @@ int main(int argc, char *argv[])
                  * a imagem exibida fique dessincronizada do titulo. */
                 frame_atual = lo;
                 pausado = true;
+                fim_do_video = true;
                 ignorar_proximo_fps = true;
                 titulo_sujo = true;
                 continue;
@@ -450,7 +474,7 @@ int main(int argc, char *argv[])
             if (!sdl_video_renderizar_frame(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
-            osd_desenhar(&video, pausado, frame_atual, total_frames_conhecido);
+            osd_desenhar(&video, pausado, fim_do_video, frame_atual, total_frames_conhecido);
             if (!sdl_video_apresentar(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
@@ -466,7 +490,7 @@ int main(int argc, char *argv[])
             if (!sdl_video_renderizar_frame(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
-            osd_desenhar(&video, pausado, frame_atual, total_frames_conhecido);
+            osd_desenhar(&video, pausado, fim_do_video, frame_atual, total_frames_conhecido);
             if (!sdl_video_apresentar(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
@@ -492,6 +516,7 @@ int main(int argc, char *argv[])
         if (!modo_inverso) {
             if (total_frames_conhecido > 0 && frame_atual + 1 >= total_frames_conhecido) {
                 pausado = true;
+                fim_do_video = true;
                 titulo_sujo = true;
             } else {
                 frame_atual++;
@@ -503,6 +528,7 @@ int main(int argc, char *argv[])
                 precisa_atualizar_frame = true;
             } else {
                 pausado = true;
+                fim_do_video = true;
                 titulo_sujo = true;
             }
         }
