@@ -52,7 +52,7 @@ int main(void)
     if (barra_altura < 4.0)
         barra_altura = 4.0;
     double espaco = VID_H * 0.014;
-    double botao_lado = VID_H * 0.05;
+    double botao_lado = VID_H * 0.065;
 
     double faixa_x = margem_externa;
     double faixa_w = VID_W - 2.0 * margem_externa;

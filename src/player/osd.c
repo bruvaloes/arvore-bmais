@@ -10,7 +10,11 @@
 
 #define OSD_BARRA_ALTURA_FRAC 0.009
 #define OSD_ESPACO_BARRA_BOTAO_FRAC 0.014
-#define OSD_BOTAO_LADO_FRAC 0.05
+#define OSD_BOTAO_LADO_FRAC 0.065
+
+/* Area de clique do botao e maior que o desenho dele, pra facilitar
+ * acertar o clique sem precisar de pixel perfeito. */
+#define OSD_BOTAO_FOLGA_CLIQUE_FRAC 0.35
 
 #define OSD_RAIO_PAINEL_FRAC 0.010
 #define OSD_RAIO_BOTAO_FRAC 0.35  /* fracao do lado do botao */
@@ -22,6 +26,7 @@ typedef struct {
     SDL_Rect barra_track;
     int raio_painel;
     int raio_botao;
+    int espaco_barra_botao;
 } OsdLayout;
 
 static OsdLayout osd_calcular_layout(const SdlVideo *video)
@@ -59,6 +64,7 @@ static OsdLayout osd_calcular_layout(const SdlVideo *video)
 
     l.raio_painel = (int)(h * OSD_RAIO_PAINEL_FRAC);
     l.raio_botao = (int)(botao_lado * OSD_RAIO_BOTAO_FRAC);
+    l.espaco_barra_botao = espaco;
 
     return l;
 }
@@ -152,15 +158,22 @@ static void desenhar_triangulo_preenchido(SDL_Renderer *renderer,
     }
 }
 
-/* Desenha um icone circular de "replay": um anel preenchido pixel a
- * pixel (bordas bem mais lisas que tracar segmentos finos por grau)
- * com um vao no topo, de onde "sai" uma seta tangente ao anel. */
+/* Desenha um icone circular de "replay": um anel grosso (quase um C),
+ * preenchido pixel a pixel, com uma seta na mesma espessura do anel
+ * saindo tangente numa das pontas (parece "voar" do anel, como o
+ * icone classico de refresh/redo). */
 static void desenhar_icone_replay(SDL_Renderer *r, SDL_Rect caixa)
 {
     int cx = caixa.x + caixa.w / 2;
     int cy = caixa.y + caixa.h / 2;
     int raio_ext = (caixa.w < caixa.h ? caixa.w : caixa.h) / 2;
-    int raio_int = raio_ext * 58 / 100;
+    int raio_int = raio_ext * 55 / 100;
+    double largura_anel = (double)(raio_ext - raio_int);
+
+    const double gap_centro = 270.0;  /* topo */
+    const double gap_meia_largura = 18.0;
+    const double gap_ini = gap_centro - gap_meia_largura;
+    const double gap_fim = gap_centro + gap_meia_largura;
 
     SDL_SetRenderDrawColor(r, 255, 255, 255, 235);
 
@@ -171,26 +184,28 @@ static void desenhar_icone_replay(SDL_Renderer *r, SDL_Rect caixa)
                 continue;
             double ang = atan2((double)dy, (double)dx) * 180.0 / M_PI;
             double ang_mod = fmod(ang + 360.0, 360.0);
-            if (ang_mod >= 245.0 && ang_mod <= 295.0)
-                continue; /* vao no topo, por onde a seta "sai" */
+            if (ang_mod >= gap_ini && ang_mod <= gap_fim)
+                continue;
             SDL_RenderDrawPoint(r, cx + dx, cy + dy);
         }
     }
 
-    /* Ponta de seta tangente ao anel, numa extremidade do vao. */
-    double theta = 295.0 * M_PI / 180.0;
-    double px = cx + raio_ext * cos(theta);
-    double py = cy + raio_ext * sin(theta);
-    double tx = -sin(theta), ty = cos(theta);
-    double nx = cos(theta), ny = sin(theta);
+    /* Seta na ponta do anel que fica em gap_fim (sentido horario),
+     * com a mesma espessura radial do anel, "continuando" o traco. */
+    double theta = gap_fim * M_PI / 180.0;
+    double raio_centro = (raio_int + raio_ext) / 2.0;
+    double px = cx + raio_centro * cos(theta);
+    double py = cy + raio_centro * sin(theta);
+    double tx = -sin(theta), ty = cos(theta); /* tangente, sentido horario */
+    double nx = cos(theta), ny = sin(theta);  /* radial, pra fora */
 
-    double comprimento = raio_ext * 0.95;
-    double meia_largura = raio_ext * 0.55;
+    double comprimento = largura_anel * 2.6;
+    double meia_largura = largura_anel * 1.3;
 
-    double base_x = px - tx * comprimento * 0.5;
-    double base_y = py - ty * comprimento * 0.5;
-    double ponta_x = px + tx * comprimento * 0.5;
-    double ponta_y = py + ty * comprimento * 0.5;
+    double ponta_x = px + tx * comprimento * 0.6;
+    double ponta_y = py + ty * comprimento * 0.6;
+    double base_x = px - tx * comprimento * 0.4;
+    double base_y = py - ty * comprimento * 0.4;
 
     SDL_Point p_ponta = {(int)ponta_x, (int)ponta_y};
     SDL_Point p_esq = {(int)(base_x + nx * meia_largura), (int)(base_y + ny * meia_largura)};
@@ -316,7 +331,15 @@ OsdAcao osd_evento_mouse_down(SdlVideo *video, int x_janela, int y_janela,
     mapear_para_logico(video, x_janela, y_janela, &x, &y);
     OsdLayout l = osd_calcular_layout(video);
 
-    if (ponto_no_retangulo(l.botao, x, y))
+    SDL_Rect area_botao = l.botao;
+    int folga = (int)(l.botao.w * OSD_BOTAO_FOLGA_CLIQUE_FRAC);
+    int folga_topo = folga < l.espaco_barra_botao ? folga : l.espaco_barra_botao;
+    area_botao.x -= folga;
+    area_botao.y -= folga_topo;
+    area_botao.w += 2 * folga;
+    area_botao.h += folga_topo + folga;
+
+    if (ponto_no_retangulo(area_botao, x, y))
         return fim_do_video ? OSD_ACAO_REPLAY : OSD_ACAO_PLAY_PAUSE;
 
     SDL_Rect area_clique = l.faixa;
