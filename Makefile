@@ -22,7 +22,7 @@ else
 endif
 
 BTREE_SRC = src/btree/bmais.c src/btree/pilha.c
-PLAYER_SRC = src/player/player.c src/player/sdl_video.c
+PLAYER_SRC = src/player/player.c src/player/sdl_video.c src/player/frame_cache.c
 TEST_TMP = tests/tmp
 
 .PHONY: all clean test
@@ -41,15 +41,19 @@ tests/gerar_arvore_teste: tests/gerar_arvore_teste.c $(BTREE_SRC)
 tests/test_btree_frame: tests/test_btree_frame.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
 
-test: recovery tests/gerar_arvore_teste tests/test_btree_frame
+tests/test_frame_cache: tests/test_frame_cache.c src/player/frame_cache.c $(BTREE_SRC)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
+
+test: recovery tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache
 	@mkdir -p $(TEST_TMP)
 	./tests/gerar_arvore_teste $(TEST_TMP)/dados.bin $(TEST_TMP)/raiz.bin $(TEST_TMP)/esperado.yuv
 	./recovery $(TEST_TMP)/dados.bin $(TEST_TMP)/saida.yuv $(TEST_TMP)/raiz.bin
 	cmp $(TEST_TMP)/saida.yuv $(TEST_TMP)/esperado.yuv
 	@echo "OK: recovery reproduziu os dados esperados."
 	./tests/test_btree_frame $(TEST_TMP)/frame_dados.bin $(TEST_TMP)/frame_raiz.bin
+	./tests/test_frame_cache
 	@rm -rf $(TEST_TMP)
 
 clean:
-	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame
+	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache
 	rm -rf $(TEST_TMP)

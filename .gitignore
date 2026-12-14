@@ -12,6 +12,7 @@ build/
 /player
 /tests/gerar_arvore_teste
 /tests/test_btree_frame
+/tests/test_frame_cache
 /tests/tmp/
 *.exe
 SDL2.dll
