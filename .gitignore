@@ -13,6 +13,7 @@ build/
 /tests/gerar_arvore_teste
 /tests/test_btree_frame
 /tests/test_frame_cache
+/tests/test_osd
 /tests/test_yuv_filters
 /tests/tmp/
 *.exe
