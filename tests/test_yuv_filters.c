@@ -51,6 +51,47 @@ int main(void)
         return 1;
     }
 
-    printf("OK: Filtros YUV (inativo, escala de cinza e inversao) validados.\n");
+    /* 4. Transicao com t=0 equivale a aplicar so o filtro "de" */
+    unsigned char saida[24];
+    unsigned char referencia[24];
+    memcpy(referencia, esperado_inativo, sizeof referencia);
+    yuv_aplicar_filtro(referencia, 4, 4, FILTRO_ESCALA_CINZA);
+    yuv_aplicar_filtro_transicao(saida, esperado_inativo, 4, 4,
+                                 FILTRO_ESCALA_CINZA, FILTRO_INVERTER_CORES, 0.0);
+    if (memcmp(saida, referencia, sizeof saida) != 0) {
+        fprintf(stderr, "Erro: transicao com t=0 nao equivale ao filtro 'de'.\n");
+        return 1;
+    }
+
+    /* 5. Transicao com t=1 equivale a aplicar so o filtro "para" */
+    memcpy(referencia, esperado_inativo, sizeof referencia);
+    yuv_aplicar_filtro(referencia, 4, 4, FILTRO_INVERTER_CORES);
+    yuv_aplicar_filtro_transicao(saida, esperado_inativo, 4, 4,
+                                 FILTRO_ESCALA_CINZA, FILTRO_INVERTER_CORES, 1.0);
+    if (memcmp(saida, referencia, sizeof saida) != 0) {
+        fprintf(stderr, "Erro: transicao com t=1 nao equivale ao filtro 'para'.\n");
+        return 1;
+    }
+
+    /* 6. Transicao no meio do caminho (t=0.5) interpola linearmente entre
+     * os dois filtros, byte a byte, sem alterar o frame de origem. */
+    yuv_aplicar_filtro_transicao(saida, esperado_inativo, 4, 4,
+                                 FILTRO_NENHUM, FILTRO_INVERTER_CORES, 0.5);
+    unsigned char esperado_meio_y = (unsigned char)(10.0 + (245.0 - 10.0) * 0.5 + 0.5);
+    if (saida[0] != esperado_meio_y) {
+        fprintf(stderr,
+                "Erro: transicao em t=0.5 esperava %u no plano Y, obteve %u.\n",
+                esperado_meio_y, saida[0]);
+        return 1;
+    }
+    if (memcmp(esperado_inativo, (unsigned char[24]){
+                   10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                   40, 40, 40, 40, 200, 200, 200, 200
+               }, sizeof esperado_inativo) != 0) {
+        fprintf(stderr, "Erro: frame de origem foi alterado pela transicao.\n");
+        return 1;
+    }
+
+    printf("OK: Filtros YUV (inativo, escala de cinza, inversao e transicao) validados.\n");
     return 0;
 }

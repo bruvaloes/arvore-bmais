@@ -16,6 +16,7 @@
 #define FPS_MAXIMO 120
 #define FPS_PASSO 5
 #define OSD_TEMPO_OCIOSO_MS 3000.0
+#define FILTRO_TRANSICAO_MS 350.0
 
 /* Logs de diagnostico: desative com -DPLAYER_DEBUG=0. */
 #ifndef PLAYER_DEBUG
@@ -76,6 +77,23 @@ static double ticks_para_ms(uint64_t ticks, uint64_t freq)
     return (double)ticks * 1000.0 / (double)freq;
 }
 
+/* Progresso (0..1) de uma transicao suave (crossfade) entre dois filtros.
+ * Zera *em_transicao assim que o tempo configurado se esgota. */
+static double progresso_transicao_filtro(bool *em_transicao, uint64_t inicio,
+                                         uint64_t agora, uint64_t perf_freq)
+{
+    if (!*em_transicao)
+        return 1.0;
+
+    double decorrido_ms = ticks_para_ms(agora - inicio, perf_freq);
+    double t = decorrido_ms / FILTRO_TRANSICAO_MS;
+    if (t >= 1.0) {
+        t = 1.0;
+        *em_transicao = false;
+    }
+    return t;
+}
+
 static bool frame_existe(BMais *arvore, unsigned char *frame_buf, int indice)
 {
     /* A sondagem usa a leitura direta da B+, sem inserir todos os frames
@@ -120,12 +138,14 @@ static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
  * codigo de saida. Usado por todo ponto do loop principal que detecta
  * falha de SDL/renderizacao. */
 static int finalizar_com_erro(SdlVideo *video, FrameCache *cache,
-                              unsigned char *frame_buf, BMais *arvore,
+                              unsigned char *frame_buf,
+                              unsigned char *frame_exibido, BMais *arvore,
                               char *raiz_alocada)
 {
     sdl_video_destroy(video);
     frame_cache_destroy(cache);
     free(frame_buf);
+    free(frame_exibido);
     bmais_fechar(arvore);
     free(raiz_alocada);
     return 1;
@@ -225,9 +245,12 @@ int main(int argc, char *argv[])
     }
 
     unsigned char *frame_buf = malloc(VIDEO_FRAME_BYTES);
-    if (!frame_buf) {
+    unsigned char *frame_exibido = malloc(VIDEO_FRAME_BYTES);
+    if (!frame_buf || !frame_exibido) {
         fprintf(stderr, "Falha ao alocar %zu bytes para o frame.\n",
                 VIDEO_FRAME_BYTES);
+        free(frame_buf);
+        free(frame_exibido);
         bmais_fechar(&arvore);
         free(raiz_alocada);
         return 1;
@@ -237,6 +260,7 @@ int main(int argc, char *argv[])
     if (!frame_cache_init(&cache, CACHE_CAPACIDADE_PADRAO, VIDEO_FRAME_BYTES)) {
         fprintf(stderr, "Falha ao inicializar o cache LRU de frames.\n");
         free(frame_buf);
+        free(frame_exibido);
         bmais_fechar(&arvore);
         free(raiz_alocada);
         return 1;
@@ -252,6 +276,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Nenhum frame valido encontrado na arvore B+.\n");
         frame_cache_destroy(&cache);
         free(frame_buf);
+        free(frame_exibido);
         bmais_fechar(&arvore);
         free(raiz_alocada);
         return 1;
@@ -262,6 +287,7 @@ int main(int argc, char *argv[])
                         VIDEO_LARGURA, VIDEO_ALTURA)) {
         frame_cache_destroy(&cache);
         free(frame_buf);
+        free(frame_exibido);
         bmais_fechar(&arvore);
         free(raiz_alocada);
         return 1;
@@ -282,6 +308,9 @@ int main(int argc, char *argv[])
     bool fim_do_video = false;
 
     FiltroYuv filtro_atual = FILTRO_NENHUM;
+    FiltroYuv filtro_anterior = FILTRO_NENHUM;
+    bool filtro_em_transicao = false;
+    uint64_t filtro_transicao_inicio = 0;
     int fps_alvo = VIDEO_FPS_PADRAO;
     int frame_atual = 0;
 
@@ -400,9 +429,17 @@ int main(int argc, char *argv[])
                     break;
 
                 case SDLK_f:
-                    filtro_atual = yuv_filtro_proximo(filtro_atual);
-                    precisa_atualizar_frame = true;
-                    ignorar_proximo_fps = true;
+                    /* Ignora apertos repetidos durante uma transicao: trocar
+                     * o alvo no meio do crossfade faria o filtro "saltar"
+                     * do ponto ja misturado para o filtro anterior puro. */
+                    if (!filtro_em_transicao) {
+                        filtro_anterior = filtro_atual;
+                        filtro_atual = yuv_filtro_proximo(filtro_atual);
+                        filtro_em_transicao = true;
+                        filtro_transicao_inicio = SDL_GetPerformanceCounter();
+                        precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
+                    }
                     break;
 
                 default:
@@ -496,14 +533,18 @@ int main(int argc, char *argv[])
                 DEBUG_LOG("Falha ao ler frame %d da arvore B+.", frame_atual);
                 fprintf(stderr, "Falha ao ler frame %d da arvore B+.\n",
                         frame_atual);
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
 
-            yuv_aplicar_filtro(frame_buf, VIDEO_LARGURA, VIDEO_ALTURA,
-                               filtro_atual);
+            double t_filtro = progresso_transicao_filtro(&filtro_em_transicao,
+                                                         filtro_transicao_inicio,
+                                                         t1, perf_freq);
+            yuv_aplicar_filtro_transicao(frame_exibido, frame_buf,
+                                         VIDEO_LARGURA, VIDEO_ALTURA,
+                                         filtro_anterior, filtro_atual, t_filtro);
 
-            if (!sdl_video_update_yuv420p(&video, frame_buf)) {
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+            if (!sdl_video_update_yuv420p(&video, frame_exibido)) {
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
             uint64_t t2 = SDL_GetPerformanceCounter();
 
@@ -536,16 +577,16 @@ int main(int argc, char *argv[])
             }
 
             if (!sdl_video_renderizar_frame(&video)) {
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
             if (osd_visivel)
                 osd_desenhar(&video, pausado, fim_do_video, frame_atual,
                              total_frames_conhecido, VIDEO_FPS_PADRAO);
             osd_sujo = false;
             if (!sdl_video_apresentar(&video)) {
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
-        } else if (titulo_sujo || osd_sujo) {
+        } else if (titulo_sujo || osd_sujo || filtro_em_transicao) {
             if (titulo_sujo) {
                 atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
                                         fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
@@ -553,16 +594,32 @@ int main(int argc, char *argv[])
                 titulo_sujo = false;
             }
 
-            /* Reapresenta a textura atual quando apenas o estado do OSD muda. */
+            if (filtro_em_transicao) {
+                /* Nenhum frame novo foi lido da arvore; recalcula a mistura
+                 * dos filtros a partir do frame original (frame_buf nunca e
+                 * alterado) e reenvia a textura, pra animar mesmo pausado. */
+                double t_filtro = progresso_transicao_filtro(&filtro_em_transicao,
+                                                             filtro_transicao_inicio,
+                                                             SDL_GetPerformanceCounter(),
+                                                             perf_freq);
+                yuv_aplicar_filtro_transicao(frame_exibido, frame_buf,
+                                             VIDEO_LARGURA, VIDEO_ALTURA,
+                                             filtro_anterior, filtro_atual, t_filtro);
+                if (!sdl_video_update_yuv420p(&video, frame_exibido)) {
+                    return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
+                }
+            }
+
+            /* Reapresenta a textura atual quando apenas o estado do OSD/filtro muda. */
             if (!sdl_video_renderizar_frame(&video)) {
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
             if (osd_visivel)
                 osd_desenhar(&video, pausado, fim_do_video, frame_atual,
                              total_frames_conhecido, VIDEO_FPS_PADRAO);
             osd_sujo = false;
             if (!sdl_video_apresentar(&video)) {
-                return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
+                return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
         }
 
@@ -634,6 +691,7 @@ int main(int argc, char *argv[])
     sdl_video_destroy(&video);
     frame_cache_destroy(&cache);
     free(frame_buf);
+    free(frame_exibido);
     bmais_fechar(&arvore);
     free(raiz_alocada);
     return 0;
