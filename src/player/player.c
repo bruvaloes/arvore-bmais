@@ -324,9 +324,9 @@ int main(int argc, char *argv[])
 
                 case SDLK_RIGHT:
                     pausado = true;
-                    fim_do_video = false;
                     if (total_frames_conhecido < 0 || frame_atual + 1 < total_frames_conhecido) {
                         frame_atual++;
+                        fim_do_video = false;
                         precisa_atualizar_frame = true;
                         ignorar_proximo_fps = true;
                     }
@@ -334,31 +334,37 @@ int main(int argc, char *argv[])
 
                 case SDLK_LEFT:
                     pausado = true;
-                    fim_do_video = false;
                     if (frame_atual > 0) {
                         frame_atual--;
+                        fim_do_video = false;
                         precisa_atualizar_frame = true;
                         ignorar_proximo_fps = true;
                     }
                     break;
 
-                case SDLK_PAGEUP:
-                    fim_do_video = false;
+                case SDLK_PAGEUP: {
+                    int frame_anterior = frame_atual;
                     frame_atual += SALTO_FRAMES;
                     if (total_frames_conhecido > 0 && frame_atual >= total_frames_conhecido)
                         frame_atual = total_frames_conhecido - 1;
+                    if (frame_atual != frame_anterior)
+                        fim_do_video = false;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     break;
+                }
 
-                case SDLK_PAGEDOWN:
-                    fim_do_video = false;
+                case SDLK_PAGEDOWN: {
+                    int frame_anterior = frame_atual;
                     frame_atual -= SALTO_FRAMES;
                     if (frame_atual < 0)
                         frame_atual = 0;
+                    if (frame_atual != frame_anterior)
+                        fim_do_video = false;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     break;
+                }
 
                 case SDLK_PLUS:
                 case SDLK_KP_PLUS:
