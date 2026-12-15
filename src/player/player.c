@@ -77,6 +77,39 @@ static double ticks_para_ms(uint64_t ticks, uint64_t freq)
     return (double)ticks * 1000.0 / (double)freq;
 }
 
+/* Permite ajustar o cache sem recompilar. Cada frame 4K ocupa cerca de 11,9 MiB. */
+static size_t capacidade_cache_configurada(void)
+{
+    const char *valor = getenv("PLAYER_CACHE_FRAMES");
+    if (!valor || !*valor)
+        return CACHE_CAPACIDADE_PADRAO;
+
+    char *fim = NULL;
+    unsigned long capacidade = strtoul(valor, &fim, 10);
+    if (fim == valor || *fim != '\0' || capacidade < 1
+        || capacidade > CACHE_CAPACIDADE_MAXIMA) {
+        fprintf(stderr,
+                "PLAYER_CACHE_FRAMES deve estar entre 1 e %d; usando %d.\n",
+                CACHE_CAPACIDADE_MAXIMA, CACHE_CAPACIDADE_PADRAO);
+        return CACHE_CAPACIDADE_PADRAO;
+    }
+
+    return (size_t)capacidade;
+}
+
+/* Aloca o buffer de filtro apenas quando um filtro for realmente utilizado. */
+static bool garantir_buffer_filtro(unsigned char **frame_exibido)
+{
+    if (*frame_exibido)
+        return true;
+
+    *frame_exibido = malloc(VIDEO_FRAME_BYTES);
+    if (!*frame_exibido)
+        fprintf(stderr, "Falha ao alocar %zu bytes para o buffer de filtro.\n",
+                VIDEO_FRAME_BYTES);
+    return *frame_exibido != NULL;
+}
+
 /* Progresso (0..1) de uma transicao suave (crossfade) entre dois filtros.
  * Zera *em_transicao assim que o tempo configurado se esgota. */
 static double progresso_transicao_filtro(bool *em_transicao, uint64_t inicio,
@@ -94,35 +127,50 @@ static double progresso_transicao_filtro(bool *em_transicao, uint64_t inicio,
     return t;
 }
 
-static bool frame_existe(BMais *arvore, unsigned char *frame_buf, int indice)
+/* A sondagem usa a leitura direta da B+, sem inserir todos os frames
+ * intermediarios no cache de playback. A existencia e verificada pelas
+ * chaves inicial e final, sem carregar o conteudo completo do frame. */
+static bool frame_existe(BMais *arvore, int indice)
 {
-    /* A sondagem usa a leitura direta da B+, sem inserir todos os frames
-     * intermediarios no cache de playback. */
-    return btree_get_frame(arvore, indice, frame_buf, VIDEO_FRAME_BYTES);
+    if (!arvore || indice < 0)
+        return false;
+
+    int64_t primeira_chave = (int64_t)indice * VIDEO_BLOCOS_POR_FRAME;
+    int64_t ultima_chave = primeira_chave + VIDEO_BLOCOS_POR_FRAME - 1;
+    if (ultima_chave > INT_MAX)
+        return false;
+
+    /* A busca pontual evita carregar os 12,44 MB de cada frame sondado.
+     * O video usa blocos sequenciais de tamanho fixo na arvore B+. */
+    tItem primeiro;
+    tItem ultimo;
+    return bmais_buscar(arvore, (int)primeira_chave, &primeiro)
+        && primeiro.tamanhoDados == BMAIS_BLOCO_TAM
+        && bmais_buscar(arvore, (int)ultima_chave, &ultimo)
+        && ultimo.tamanhoDados == BMAIS_BLOCO_TAM;
 }
 
 /* Descobre quantos frames existem na arvore B+ por busca exponencial
  * (dobra o indice sondado ate encontrar um invalido) seguida de busca
- * binaria no intervalo encontrado. O frame 0 e mantido no cache para ser
- * reaproveitado no primeiro desenho; as demais sondagens nao ocupam cache
- * nem alteram suas estatisticas. Retorna 0 se nem o frame 0 existir. */
-static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
-                                  unsigned char *frame_buf)
+ * binaria no intervalo encontrado. O frame 0 nao e carregado nesta etapa;
+ * as sondagens nao ocupam o cache nem alteram suas estatisticas. Cada uma
+ * consulta as duas chaves limite, sem copiar o conteudo de video. Retorna 0
+ * se nem o frame 0 existir. */
+static int descobrir_total_frames(BMais *arvore)
 {
     int total = 0;
-    if (frame_existe(arvore, frame_buf, 0)) {
-        frame_cache_put(cache, 0, frame_buf);
+    if (frame_existe(arvore, 0)) {
 
         int lo = 0;
         int hi = 1;
-        while (hi <= INT_MAX / 2 && frame_existe(arvore, frame_buf, hi)) {
+        while (hi <= INT_MAX / 2 && frame_existe(arvore, hi)) {
             lo = hi;
             hi *= 2;
         }
 
         while (lo + 1 < hi) {
             int mid = lo + (hi - lo) / 2;
-            if (frame_existe(arvore, frame_buf, mid))
+            if (frame_existe(arvore, mid))
                 lo = mid;
             else
                 hi = mid;
@@ -245,19 +293,23 @@ int main(int argc, char *argv[])
     }
 
     unsigned char *frame_buf = malloc(VIDEO_FRAME_BYTES);
-    unsigned char *frame_exibido = malloc(VIDEO_FRAME_BYTES);
-    if (!frame_buf || !frame_exibido) {
+    unsigned char *frame_exibido = NULL;
+    if (!frame_buf) {
         fprintf(stderr, "Falha ao alocar %zu bytes para o frame.\n",
                 VIDEO_FRAME_BYTES);
-        free(frame_buf);
-        free(frame_exibido);
         bmais_fechar(&arvore);
         free(raiz_alocada);
         return 1;
     }
 
+    size_t capacidade_cache = capacidade_cache_configurada();
+    double memoria_cache_mib = ((double)capacidade_cache * (double)VIDEO_FRAME_BYTES)
+                               / (1024.0 * 1024.0);
+    DEBUG_LOG("Cache LRU: %zu frames (aprox. %.1f MiB).", capacidade_cache,
+              memoria_cache_mib);
+
     FrameCache cache;
-    if (!frame_cache_init(&cache, CACHE_CAPACIDADE_PADRAO, VIDEO_FRAME_BYTES)) {
+    if (!frame_cache_init(&cache, capacidade_cache, VIDEO_FRAME_BYTES)) {
         fprintf(stderr, "Falha ao inicializar o cache LRU de frames.\n");
         free(frame_buf);
         free(frame_exibido);
@@ -269,7 +321,7 @@ int main(int argc, char *argv[])
     /* A barra de progresso precisa conhecer o limite antes do primeiro frame.
      * A busca exponencial + binaria evita percorrer todos os frames. */
     DEBUG_LOG("Descobrindo total de frames...");
-    int total_frames_conhecido = descobrir_total_frames(&cache, &arvore, frame_buf);
+    int total_frames_conhecido = descobrir_total_frames(&arvore);
     DEBUG_LOG("Total descoberto: %d frames (indices 0 a %d)",
               total_frames_conhecido, total_frames_conhecido - 1);
     if (total_frames_conhecido == 0) {
@@ -549,14 +601,22 @@ int main(int argc, char *argv[])
                 return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
 
-            double t_filtro = progresso_transicao_filtro(&filtro_em_transicao,
-                                                         filtro_transicao_inicio,
-                                                         t1, perf_freq);
-            yuv_aplicar_filtro_transicao(frame_exibido, frame_buf,
-                                         VIDEO_LARGURA, VIDEO_ALTURA,
-                                         filtro_anterior, filtro_atual, t_filtro);
+            const unsigned char *frame_para_textura = frame_buf;
+            if (filtro_em_transicao || filtro_atual != FILTRO_NENHUM) {
+                if (!garantir_buffer_filtro(&frame_exibido)) {
+                    return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
+                }
 
-            if (!sdl_video_update_yuv420p(&video, frame_exibido)) {
+                double t_filtro = progresso_transicao_filtro(&filtro_em_transicao,
+                                                             filtro_transicao_inicio,
+                                                             t1, perf_freq);
+                yuv_aplicar_filtro_transicao(frame_exibido, frame_buf,
+                                             VIDEO_LARGURA, VIDEO_ALTURA,
+                                             filtro_anterior, filtro_atual, t_filtro);
+                frame_para_textura = frame_exibido;
+            }
+
+            if (!sdl_video_update_yuv420p(&video, frame_para_textura)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
             }
             uint64_t t2 = SDL_GetPerformanceCounter();
@@ -611,6 +671,10 @@ int main(int argc, char *argv[])
                 /* Nenhum frame novo foi lido da arvore; recalcula a mistura
                  * dos filtros a partir do frame original (frame_buf nunca e
                  * alterado) e reenvia a textura, pra animar mesmo pausado. */
+                if (!garantir_buffer_filtro(&frame_exibido)) {
+                    return finalizar_com_erro(&video, &cache, frame_buf, frame_exibido, &arvore, raiz_alocada);
+                }
+
                 double t_filtro = progresso_transicao_filtro(&filtro_em_transicao,
                                                              filtro_transicao_inicio,
                                                              SDL_GetPerformanceCounter(),
@@ -697,8 +761,10 @@ int main(int argc, char *argv[])
 
     printf("Reproducao finalizada: %d frames em %.2f s "
            "(%.2f fps medio | leitura/cache: %.2f ms/frame | render SDL: %.2f ms/frame | "
-           "cache hits: %llu, misses: %llu)\n",
+           "cache: %zu/%zu frames (~%.1f MiB | hits: %llu, misses: %llu))\n",
            frames_exibidos, total_s, fps_final, media_leitura, media_render,
+           cache.tamanho_atual, cache.capacidade,
+           ((double)cache.capacidade * (double)VIDEO_FRAME_BYTES) / (1024.0 * 1024.0),
            (unsigned long long)cache.hits, (unsigned long long)cache.misses);
 
     sdl_video_destroy(&video);

@@ -7,7 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CACHE_CAPACIDADE_PADRAO 32
+#define CACHE_CAPACIDADE_PADRAO 4
+#define CACHE_CAPACIDADE_MAXIMA 32
 #define CACHE_NUM_BUCKETS 67
 
 typedef struct CacheNode {
