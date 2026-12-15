@@ -28,10 +28,10 @@ arquivo.
 
 | Integrante | GitHub | Responsabilidade principal |
 |---|---|---|
-| Bruna Valoés | [@bruvaloes](https://github.com/bruvaloes) | Integração da árvore B+ existente + leitura sob demanda (Entrega 1 e base da 2) |
-| Rauana Carvalho | [@rauana-carvalho](https://github.com/rauana-carvalho) | Player SDL (abertura de janela, render de frames YUV420p) (Entrega 2) |
-| Gabriela | [@gabrielabrf](https://github.com/gabrielabrf) | Controles de reprodução (play/pause, avançar, retroceder, taxa de quadros, reprodução inversa) (Entrega 3) |
-| Pedro Queiroz | [@Pedroqueiroz2](https://github.com/Pedroqueiroz2) | Filtros de imagem e/ou cache com tabela de dispersão para acelerar a busca na árvore B+ (Entrega 3) |
+| Bruna Valoés | [@bruvaloes](https://github.com/bruvaloes) | Árvore B+ e programa `recovery` (Entrega 1); overlay OSD (play/pause, barra de progresso, replay) e transição suave entre filtros |
+| Pedro Queiroz | [@Pedroqueiroz2](https://github.com/Pedroqueiroz2) | Player SDL2: leitura sob demanda (`btree_get_frame`), janela/renderer/textura IYUV 4K e loop de reprodução a 30 fps (Entrega 2) |
+| Gabriela | [@gabrielabrf](https://github.com/gabrielabrf) | Controles de reprodução (play/pause, avançar/retroceder, FPS, modo inverso), cache LRU e filtros de imagem (escala de cinza/negativo) (Entrega 3) |
+| Rauana Carvalho | [@rauana-carvalho](https://github.com/rauana-carvalho) | Indexação de frames e gerenciamento de estado de reprodução em `player.c`/`osd.c`, cache com capacidade configurável |
 
 Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md). A implementação
 visual do player está descrita em [docs/osd-implementacao.md](docs/osd-implementacao.md).
