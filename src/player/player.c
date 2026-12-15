@@ -16,7 +16,7 @@
 #define FPS_MAXIMO 120
 #define FPS_PASSO 5
 #define OSD_TEMPO_OCIOSO_MS 3000.0
-#define FILTRO_TRANSICAO_MS 350.0
+#define FILTRO_TRANSICAO_MS 200.0
 
 /* Logs de diagnostico: desative com -DPLAYER_DEBUG=0. */
 #ifndef PLAYER_DEBUG

@@ -61,6 +61,10 @@ static OsdLayout osd_calcular_layout(const SdlVideo *video)
     l.faixa.w = w - 2 * margem_externa;
     l.faixa.h = altura_painel;
     l.faixa.y = h - margem_externa - altura_painel;
+    /* Em uma altura logica pequena o painel poderia ultrapassar o topo
+     * do video; nesse caso cola no topo em vez de sair da tela. */
+    if (l.faixa.y < 0)
+        l.faixa.y = 0;
 
     l.tempo.x = l.faixa.x + padding;
     l.tempo.y = l.faixa.y + padding;

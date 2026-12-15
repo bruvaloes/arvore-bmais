@@ -81,9 +81,14 @@ bool sdl_video_init(SdlVideo *video, const char *titulo,
         return false;
     }
 
+    /* O OSD (osd.c) assume que os eventos de mouse ja chegam em coordenadas
+     * logicas por causa disso; se a chamada falhar, cliques no OSD vao
+     * acertar o alvo errado sempre que a janela nao estiver no tamanho
+     * nativo do video, entao trata a falha como fatal em vez de so avisar. */
     if (SDL_RenderSetLogicalSize(video->renderer, video_width, video_height) != 0) {
-        fprintf(stderr, "Aviso: SDL_RenderSetLogicalSize falhou: %s\n",
-                SDL_GetError());
+        fprintf(stderr, "SDL_RenderSetLogicalSize falhou: %s\n", SDL_GetError());
+        sdl_video_destroy(video);
+        return false;
     }
 
     video->texture = SDL_CreateTexture(video->renderer,
