@@ -12,19 +12,19 @@ typedef enum {
     OSD_ACAO_REPLAY
 } OsdAcao;
 
-/* Desenha a barra de progresso e, centralizado abaixo dela, o botao de
- * play/pause (ou de replay, quando fim_do_video). Chamar depois de
- * sdl_video_renderizar_frame() e antes de sdl_video_apresentar(). */
+/* Desenha o OSD sobre o frame ja renderizado. O tempo do video e calculado
+ * com fps_video (a taxa original do arquivo, nao a velocidade de playback). */
 void osd_desenhar(SdlVideo *video, bool pausado, bool fim_do_video,
-                  int frame_atual, int total_frames);
+                  int frame_atual, int total_frames, int fps_video);
 
-/* Trata um clique do botao esquerdo do mouse (coordenadas de janela).
- * Retorna a acao correspondente; se for OSD_ACAO_SEEK, preenche
- * *frame_destino com o frame indicado pela posicao clicada na barra.
- * Quando fim_do_video e o clique e no botao, retorna OSD_ACAO_REPLAY em
- * vez de OSD_ACAO_PLAY_PAUSE. */
+/* Trata clique esquerdo usando coordenadas logicas dos eventos SDL2. */
 OsdAcao osd_evento_mouse_down(SdlVideo *video, int x_janela, int y_janela,
                               int total_frames, bool fim_do_video,
                               int *frame_destino);
+
+/* Converte a coordenada horizontal logica atual do mouse em um frame. Durante o
+ * arraste, os valores fora da barra sao limitados ao primeiro/ultimo frame. */
+bool osd_frame_para_mouse(SdlVideo *video, int x_janela, int total_frames,
+                          int *frame_destino);
 
 #endif

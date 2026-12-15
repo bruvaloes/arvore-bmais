@@ -14,6 +14,22 @@
 #define FPS_MINIMO 5
 #define FPS_MAXIMO 120
 #define FPS_PASSO 5
+#define OSD_TEMPO_OCIOSO_MS 3000.0
+
+/* Logs de diagnostico: desative com -DPLAYER_DEBUG=0. */
+#ifndef PLAYER_DEBUG
+#define PLAYER_DEBUG 1
+#endif
+#if PLAYER_DEBUG
+#define DEBUG_LOG(...) do { \
+    fprintf(stderr, "[PLAYER] "); \
+    fprintf(stderr, __VA_ARGS__); \
+    fputc('\n', stderr); \
+    fflush(stderr); \
+} while (0)
+#else
+#define DEBUG_LOG(...) ((void)0)
+#endif
 
 static void usage(const char *programa)
 {
@@ -27,6 +43,9 @@ static void usage(const char *programa)
             "  PageUp/Down  : Saltar %d frames para frente / tras\n"
             "  + / -        : Aumentar / Diminuir taxa de quadros (FPS)\n"
             "  I            : Alternar reproducao normal / inversa\n"
+            "  Mouse        : Mover/tecla revela OSD; oculta apos 3 s sem atividade\n"
+            "  Barra OSD    : Clicar/arrastar para buscar (pausa durante o scrub)\n"
+            "  Botao OSD    : Play/Pause ou Replay no fim do video\n"
             "  ESC / Q      : Sair\n",
             programa, SALTO_FRAMES);
 }
@@ -55,37 +74,35 @@ static double ticks_para_ms(uint64_t ticks, uint64_t freq)
     return (double)ticks * 1000.0 / (double)freq;
 }
 
-static bool frame_existe(FrameCache *cache, BMais *arvore,
-                         unsigned char *frame_buf, int indice)
+static bool frame_existe(BMais *arvore, unsigned char *frame_buf, int indice)
 {
-    return frame_cache_fetch_btree(cache, arvore, indice, frame_buf,
-                                   VIDEO_FRAME_BYTES, NULL);
+    /* A sondagem usa a leitura direta da B+, sem inserir todos os frames
+     * intermediarios no cache de playback. */
+    return btree_get_frame(arvore, indice, frame_buf, VIDEO_FRAME_BYTES);
 }
 
 /* Descobre quantos frames existem na arvore B+ por busca exponencial
  * (dobra o indice sondado ate encontrar um invalido) seguida de busca
- * binaria no intervalo encontrado. Usa o cache de frames para sondar,
- * mas desfaz o efeito dessas sondagens nas estatisticas de hit/miss
- * exibidas ao usuario, ja que nao correspondem a frames exibidos.
- * Retorna 0 se nem o frame 0 existir. */
+ * binaria no intervalo encontrado. O frame 0 e mantido no cache para ser
+ * reaproveitado no primeiro desenho; as demais sondagens nao ocupam cache
+ * nem alteram suas estatisticas. Retorna 0 se nem o frame 0 existir. */
 static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
                                   unsigned char *frame_buf)
 {
-    uint64_t hits_antes = cache->hits;
-    uint64_t misses_antes = cache->misses;
-
     int total = 0;
-    if (frame_existe(cache, arvore, frame_buf, 0)) {
+    if (frame_existe(arvore, frame_buf, 0)) {
+        frame_cache_put(cache, 0, frame_buf);
+
         int lo = 0;
         int hi = 1;
-        while (hi <= INT_MAX / 2 && frame_existe(cache, arvore, frame_buf, hi)) {
+        while (hi <= INT_MAX / 2 && frame_existe(arvore, frame_buf, hi)) {
             lo = hi;
             hi *= 2;
         }
 
         while (lo + 1 < hi) {
             int mid = lo + (hi - lo) / 2;
-            if (frame_existe(cache, arvore, frame_buf, mid))
+            if (frame_existe(arvore, frame_buf, mid))
                 lo = mid;
             else
                 hi = mid;
@@ -93,9 +110,6 @@ static int descobrir_total_frames(FrameCache *cache, BMais *arvore,
 
         total = lo + 1;
     }
-
-    cache->hits = hits_antes;
-    cache->misses = misses_antes;
     return total;
 }
 
@@ -123,6 +137,29 @@ static void alternar_pausa(bool *pausado, bool *precisa_atualizar_frame,
         *precisa_atualizar_frame = true;
         *ignorar_proximo_fps = true;
     }
+}
+
+static void registrar_atividade_osd(bool *visivel, bool *sujo,
+                                    uint64_t *ultimo_evento, uint64_t agora)
+{
+    if (!*visivel) {
+        *visivel = true;
+        *sujo = true;
+    }
+    *ultimo_evento = agora;
+}
+
+static void reiniciar_reproducao(bool *pausado, bool *precisa_atualizar_frame,
+                                 bool *ignorar_proximo_fps, bool *fim_do_video,
+                                 int *frame_atual, bool modo_inverso,
+                                 int total_frames)
+{
+    /* Em modo inverso, o inicio da nova reproducao e o ultimo frame. */
+    *frame_atual = modo_inverso ? total_frames - 1 : 0;
+    *pausado = false;
+    *precisa_atualizar_frame = true;
+    *ignorar_proximo_fps = true;
+    *fim_do_video = false;
 }
 
 static void atualizar_titulo_janela(SdlVideo *video, int frame_idx,
@@ -173,6 +210,8 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    DEBUG_LOG("Abrindo dados: %s | raiz: %s", caminho_dados, caminho_raiz);
+
     BMais arvore;
     if (!bmais_abrir_leitura(&arvore, caminho_dados, caminho_raiz)) {
         fprintf(stderr, "Falha ao abrir a arvore B+ (%s / %s).\n",
@@ -199,7 +238,12 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    /* A barra de progresso precisa conhecer o limite antes do primeiro frame.
+     * A busca exponencial + binaria evita percorrer todos os frames. */
+    DEBUG_LOG("Descobrindo total de frames...");
     int total_frames_conhecido = descobrir_total_frames(&cache, &arvore, frame_buf);
+    DEBUG_LOG("Total descoberto: %d frames (indices 0 a %d)",
+              total_frames_conhecido, total_frames_conhecido - 1);
     if (total_frames_conhecido == 0) {
         fprintf(stderr, "Nenhum frame valido encontrado na arvore B+.\n");
         frame_cache_destroy(&cache);
@@ -219,6 +263,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    DEBUG_LOG("Janela SDL inicializada; iniciando reproducao.");
     const uint64_t perf_freq = SDL_GetPerformanceFrequency();
 
     bool executando = true;
@@ -226,6 +271,9 @@ int main(int argc, char *argv[])
     bool modo_inverso = false;
     bool precisa_atualizar_frame = true;
     bool titulo_sujo = true;
+    bool osd_visivel = true;
+    bool osd_sujo = true;
+    bool mouse_arrastando = false;
     bool ignorar_proximo_fps = false;
     bool fim_do_video = false;
 
@@ -238,6 +286,7 @@ int main(int argc, char *argv[])
     double soma_render_ms = 0.0;
 
     uint64_t inicio_reproducao = SDL_GetPerformanceCounter();
+    uint64_t ultimo_evento_osd = inicio_reproducao;
     uint64_t ultimo_tick_frame = inicio_reproducao;
     double fps_real_instantaneo = (double)fps_alvo;
 
@@ -245,22 +294,28 @@ int main(int argc, char *argv[])
         SDL_Event evento;
         while (SDL_PollEvent(&evento)) {
             if (evento.type == SDL_QUIT) {
+                DEBUG_LOG("Evento SDL_QUIT recebido.");
                 executando = false;
             } else if (evento.type == SDL_KEYDOWN) {
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
                 SDL_Keycode sym = evento.key.keysym.sym;
                 switch (sym) {
                 case SDLK_ESCAPE:
                 case SDLK_q:
+                    DEBUG_LOG("Tecla de saida pressionada.");
                     executando = false;
                     break;
 
                 case SDLK_SPACE:
+                    DEBUG_LOG("Espaco: alternando reproducao (pausado=%d, fim=%d, frame=%d).",
+                              pausado, fim_do_video, frame_atual);
                     if (fim_do_video) {
-                        frame_atual = modo_inverso ? total_frames_conhecido - 1 : 0;
-                        pausado = false;
-                        precisa_atualizar_frame = true;
-                        ignorar_proximo_fps = true;
-                        fim_do_video = false;
+                        reiniciar_reproducao(&pausado, &precisa_atualizar_frame,
+                                             &ignorar_proximo_fps, &fim_do_video,
+                                             &frame_atual, modo_inverso,
+                                             total_frames_conhecido);
                     } else {
                         alternar_pausa(&pausado, &precisa_atualizar_frame,
                                       &ignorar_proximo_fps);
@@ -338,8 +393,31 @@ int main(int argc, char *argv[])
                     break;
                 }
                 titulo_sujo = true;
+                osd_sujo = true;
+            } else if (evento.type == SDL_MOUSEMOTION) {
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
+                if (mouse_arrastando) {
+                    int frame_destino;
+                    if (osd_frame_para_mouse(&video, evento.motion.x,
+                                             total_frames_conhecido,
+                                             &frame_destino)
+                        && frame_destino != frame_atual) {
+                        frame_atual = frame_destino;
+                        pausado = true;
+                        fim_do_video = false;
+                        precisa_atualizar_frame = true;
+                        ignorar_proximo_fps = true;
+                        titulo_sujo = true;
+                        osd_sujo = true;
+                    }
+                }
             } else if (evento.type == SDL_MOUSEBUTTONDOWN
                       && evento.button.button == SDL_BUTTON_LEFT) {
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
                 int frame_destino;
                 OsdAcao acao = osd_evento_mouse_down(&video, evento.button.x,
                                                      evento.button.y,
@@ -349,26 +427,47 @@ int main(int argc, char *argv[])
                     alternar_pausa(&pausado, &precisa_atualizar_frame,
                                   &ignorar_proximo_fps);
                     titulo_sujo = true;
+                    osd_sujo = true;
                 } else if (acao == OSD_ACAO_REPLAY) {
-                    frame_atual = modo_inverso ? total_frames_conhecido - 1 : 0;
-                    pausado = false;
-                    precisa_atualizar_frame = true;
-                    ignorar_proximo_fps = true;
-                    fim_do_video = false;
+                    DEBUG_LOG("Clique em REPLAY: reiniciando a partir do frame inicial do modo atual.");
+                    reiniciar_reproducao(&pausado, &precisa_atualizar_frame,
+                                         &ignorar_proximo_fps, &fim_do_video,
+                                         &frame_atual, modo_inverso,
+                                         total_frames_conhecido);
                     titulo_sujo = true;
+                    osd_sujo = true;
                 } else if (acao == OSD_ACAO_SEEK) {
+                    DEBUG_LOG("Seek iniciado: frame %d -> %d; pausando.",
+                              frame_atual, frame_destino);
                     frame_atual = frame_destino;
                     pausado = true;
                     fim_do_video = false;
+                    mouse_arrastando = true;
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     titulo_sujo = true;
+                    osd_sujo = true;
                 }
+            } else if (evento.type == SDL_MOUSEBUTTONUP
+                       && evento.button.button == SDL_BUTTON_LEFT) {
+                mouse_arrastando = false;
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
             }
         }
 
         if (!executando)
             break;
+
+        uint64_t agora_osd = SDL_GetPerformanceCounter();
+        double ociosidade_osd_ms = ticks_para_ms(agora_osd - ultimo_evento_osd,
+                                                 perf_freq);
+        if (osd_visivel && !mouse_arrastando
+            && ociosidade_osd_ms >= OSD_TEMPO_OCIOSO_MS) {
+            osd_visivel = false;
+            osd_sujo = true;
+        }
 
         if (precisa_atualizar_frame) {
             uint64_t t0 = SDL_GetPerformanceCounter();
@@ -380,6 +479,8 @@ int main(int argc, char *argv[])
             uint64_t t1 = SDL_GetPerformanceCounter();
 
             if (!leu) {
+                DEBUG_LOG("Falha ao ler frame %d; ultimo exibido=%d. Procurando ultimo frame valido.",
+                          frame_atual, ultimo_frame_exibido);
                 if (frame_atual == 0) {
                     fprintf(stderr, "Nenhum frame valido encontrado na arvore B+.\n");
                     return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
@@ -414,8 +515,13 @@ int main(int argc, char *argv[])
                 frame_atual = lo;
                 pausado = true;
                 fim_do_video = true;
+                DEBUG_LOG("Fim detectado por leitura: ultimo frame valido=%d; player pausado.",
+                          frame_atual);
                 ignorar_proximo_fps = true;
                 titulo_sujo = true;
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
                 continue;
             }
 
@@ -438,6 +544,12 @@ int main(int argc, char *argv[])
 
             ultimo_frame_exibido = frame_atual;
             frames_exibidos++;
+            if (frames_exibidos == 1 || frames_exibidos % 30 == 0
+                || frame_atual == total_frames_conhecido - 1) {
+                DEBUG_LOG("Frame exibido: %d/%d (exibidos=%d, estado=%s)",
+                          frame_atual, total_frames_conhecido - 1, frames_exibidos,
+                          pausado ? "PAUSADO" : "TOCANDO");
+            }
             precisa_atualizar_frame = false;
 
             /* Em reproducao continua a taxa alvo pode chegar a 120 fps;
@@ -455,23 +567,29 @@ int main(int argc, char *argv[])
             if (!sdl_video_renderizar_frame(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
-            osd_desenhar(&video, pausado, fim_do_video, frame_atual, total_frames_conhecido);
+            if (osd_visivel)
+                osd_desenhar(&video, pausado, fim_do_video, frame_atual,
+                             total_frames_conhecido, VIDEO_FPS_PADRAO);
+            osd_sujo = false;
             if (!sdl_video_apresentar(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
-        } else if (titulo_sujo) {
-            atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
-                                    fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
-                                    pausado, modo_inverso, &cache);
-            titulo_sujo = false;
+        } else if (titulo_sujo || osd_sujo) {
+            if (titulo_sujo) {
+                atualizar_titulo_janela(&video, frame_atual, total_frames_conhecido,
+                                        fps_alvo, pausado ? 0.0 : fps_real_instantaneo,
+                                        pausado, modo_inverso, &cache);
+                titulo_sujo = false;
+            }
 
-            /* Nada novo foi lido da arvore (so um estado mudou: pausa,
-             * fps, clique no play/pause etc.), mas o overlay precisa
-             * refletir isso mesmo sem frame novo. */
+            /* Reapresenta a textura atual quando apenas o estado do OSD muda. */
             if (!sdl_video_renderizar_frame(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
-            osd_desenhar(&video, pausado, fim_do_video, frame_atual, total_frames_conhecido);
+            if (osd_visivel)
+                osd_desenhar(&video, pausado, fim_do_video, frame_atual,
+                             total_frames_conhecido, VIDEO_FPS_PADRAO);
+            osd_sujo = false;
             if (!sdl_video_apresentar(&video)) {
                 return finalizar_com_erro(&video, &cache, frame_buf, &arvore, raiz_alocada);
             }
@@ -498,7 +616,12 @@ int main(int argc, char *argv[])
             if (total_frames_conhecido > 0 && frame_atual + 1 >= total_frames_conhecido) {
                 pausado = true;
                 fim_do_video = true;
+                DEBUG_LOG("Fim do video alcancado no sentido normal: frame atual=%d; pausando sem fechar a janela.",
+                          frame_atual);
                 titulo_sujo = true;
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
             } else {
                 frame_atual++;
                 precisa_atualizar_frame = true;
@@ -510,11 +633,17 @@ int main(int argc, char *argv[])
             } else {
                 pausado = true;
                 fim_do_video = true;
+                DEBUG_LOG("Inicio do video alcancado no modo inverso: frame atual=0; pausando sem fechar a janela.");
                 titulo_sujo = true;
+                registrar_atividade_osd(&osd_visivel, &osd_sujo,
+                                        &ultimo_evento_osd,
+                                        SDL_GetPerformanceCounter());
             }
         }
     }
 
+    DEBUG_LOG("Encerrando loop principal; frames exibidos=%d, frame atual=%d, pausado=%d, fim=%d.",
+              frames_exibidos, frame_atual, pausado, fim_do_video);
     uint64_t fim_reproducao = SDL_GetPerformanceCounter();
     double total_s = ticks_para_ms(fim_reproducao - inicio_reproducao, perf_freq)
                      / 1000.0;

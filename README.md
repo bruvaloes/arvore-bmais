@@ -33,7 +33,8 @@ arquivo.
 | Gabriela | [@gabrielabrf](https://github.com/gabrielabrf) | Controles de reprodução (play/pause, avançar, retroceder, taxa de quadros, reprodução inversa) (Entrega 3) |
 | Pedro Queiroz | [@Pedroqueiroz2](https://github.com/Pedroqueiroz2) | Filtros de imagem e/ou cache com tabela de dispersão para acelerar a busca na árvore B+ (Entrega 3) |
 
-Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md).
+Veja a divisão detalhada e o cronograma em [TASKS.md](TASKS.md). A implementação
+visual do player está descrita em [docs/osd-implementacao.md](docs/osd-implementacao.md).
 
 ## Estrutura do repositório
 
@@ -81,10 +82,16 @@ mingw32-make SDL2_DIR=C:/caminho/para/SDL2/i686-w64-mingw32 player
 ./recovery original/arquivo.dat saida.yuv [arquivo_raiz]
 
 # Entrega 2 — player SDL2 lendo os frames diretamente da árvore B+ (3840x2160 @ 30 fps)
-# Pressione ESC ou Q para sair
+# Controles do player
+# - Espaco: pausar/retomar; setas: navegar 1 frame; PageUp/Down: saltar 15 frames
+# - +/-: alterar FPS; I: alternar reproducao normal/inversa; ESC/Q: sair
+# - Mover o mouse ou pressionar uma tecla revela o OSD; ele some apos 3 s parado
+# - Clique/arraste na barra para buscar (o player pausa durante o scrub)
+# - O botao central alterna play/pause; no fim/inicio da reproducao ele vira Replay
+# - O tempo exibido usa os 30 fps originais do arquivo, mesmo ao alterar a velocidade
 ./player original/arquivo.dat [arquivo_raiz]
 
-# testes automatizados (recovery + btree_get_frame)
+# testes automatizados (recovery + btree_get_frame + cache + OSD)
 make test
 ```
 
@@ -97,3 +104,23 @@ dentro de `original/` — ambos são ignorados pelo git (ver `.gitignore`).
 - Resolução: 3840x2160 (4K UHD)
 - Taxa de quadros original: 30 fps
 - Tamanho de 1 frame: `3840*2160 + 2*(1920*1080) = 12.441.600` bytes (Y + U + V em 420p)
+
+
+### Diagnostico: cliques no OSD
+
+Com `SDL_RenderSetLogicalSize()` ativo, os eventos de mouse do SDL2 ja chegam
+em coordenadas logicas. Recompile com a versao corrigida de `osd.c` e `osd.h`:
+
+```bash
+make clean
+make
+```
+
+Para diagnosticar as coordenadas recebidas no clique, execute:
+
+```bash
+OSD_DEBUG=1 ./player original/arquivo.dat
+```
+
+O OSD aparece ao mover o mouse sobre a janela e fica visivel por cerca de
+3 segundos apos a ultima atividade.
