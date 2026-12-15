@@ -22,7 +22,7 @@ else
 endif
 
 BTREE_SRC = src/btree/bmais.c src/btree/pilha.c
-PLAYER_SRC = src/player/player.c src/player/sdl_video.c src/player/frame_cache.c src/player/osd.c
+PLAYER_SRC = src/player/player.c src/player/sdl_video.c src/player/frame_cache.c src/player/osd.c src/player/yuv_filters.c
 TEST_TMP = tests/tmp
 
 .PHONY: all clean test
@@ -47,7 +47,10 @@ tests/test_frame_cache: tests/test_frame_cache.c src/player/frame_cache.c $(BTRE
 tests/test_osd: tests/test_osd.c src/player/osd.c src/player/sdl_video.c $(BTREE_SRC)
 	$(CC) $(CFLAGS) $(INCLUDES) $(SDL2_CFLAGS) -o $@ $^ $(SDL2_LIBS)
 
-test: recovery tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache tests/test_osd
+tests/test_yuv_filters: tests/test_yuv_filters.c src/player/yuv_filters.c
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $^
+
+test: recovery tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache tests/test_osd tests/test_yuv_filters
 	@mkdir -p $(TEST_TMP)
 	./tests/gerar_arvore_teste $(TEST_TMP)/dados.bin $(TEST_TMP)/raiz.bin $(TEST_TMP)/esperado.yuv
 	./recovery $(TEST_TMP)/dados.bin $(TEST_TMP)/saida.yuv $(TEST_TMP)/raiz.bin
@@ -56,8 +59,9 @@ test: recovery tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_
 	./tests/test_btree_frame $(TEST_TMP)/frame_dados.bin $(TEST_TMP)/frame_raiz.bin
 	./tests/test_frame_cache
 	SDL_VIDEODRIVER=dummy ./tests/test_osd
+	./tests/test_yuv_filters
 	@rm -rf $(TEST_TMP)
 
 clean:
-	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache tests/test_osd
+	rm -f recovery player tests/gerar_arvore_teste tests/test_btree_frame tests/test_frame_cache tests/test_osd tests/test_yuv_filters
 	rm -rf $(TEST_TMP)
