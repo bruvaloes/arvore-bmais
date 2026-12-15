@@ -451,6 +451,14 @@ int main(int argc, char *argv[])
                 registrar_atividade_osd(&osd_visivel, &osd_sujo,
                                         &ultimo_evento_osd,
                                         SDL_GetPerformanceCounter());
+                if (mouse_arrastando && !(evento.motion.state & SDL_BUTTON_LMASK)) {
+                    /* O botao-solto nao chegou por algum motivo (apesar do
+                     * SDL_CaptureMouse); o proprio estado do evento de
+                     * movimento ja mostra que o botao nao esta mais
+                     * pressionado, entao encerra o arraste aqui mesmo. */
+                    mouse_arrastando = false;
+                    SDL_CaptureMouse(SDL_FALSE);
+                }
                 if (mouse_arrastando) {
                     int frame_destino;
                     if (osd_frame_para_mouse(&video, evento.motion.x,
@@ -496,6 +504,10 @@ int main(int argc, char *argv[])
                     pausado = true;
                     fim_do_video = false;
                     mouse_arrastando = true;
+                    /* Garante que o botao-solto chegue mesmo se o cursor
+                     * sair da janela durante o arraste (senao o player
+                     * nunca saberia que o botao foi solto). */
+                    SDL_CaptureMouse(SDL_TRUE);
                     precisa_atualizar_frame = true;
                     ignorar_proximo_fps = true;
                     titulo_sujo = true;
@@ -504,6 +516,7 @@ int main(int argc, char *argv[])
             } else if (evento.type == SDL_MOUSEBUTTONUP
                        && evento.button.button == SDL_BUTTON_LEFT) {
                 mouse_arrastando = false;
+                SDL_CaptureMouse(SDL_FALSE);
                 registrar_atividade_osd(&osd_visivel, &osd_sujo,
                                         &ultimo_evento_osd,
                                         SDL_GetPerformanceCounter());
